@@ -1,0 +1,287 @@
+{% extends "base.html" %}
+{% block title %}All Scans — Phishing Detection{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>My Scans</h1>
+    <p>Searchable audit log across single scans, bulk scans, typosquat runs, and email extractions.</p>
+  </div>
+  <div style="display: flex; gap: 8px;">
+    <a id="exportLink" href="/api/history/export" class="btn btn-secondary">Export CSV</a>
+    <button type="button" id="clearBtn" class="btn btn-danger">Clear Scans</button>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="toolbar">
+    <div class="tab-pills" id="sourceTabs" role="tablist">
+      <button type="button" class="tab-pill active" data-source="">All Scans</button>
+      <button type="button" class="tab-pill" data-source="bulk">Bulk Scans</button>
+      <button type="button" class="tab-pill" data-source="single">Single Scans</button>
+      <button type="button" class="tab-pill" data-source="api">API Scans</button>
+      <button type="button" class="tab-pill" data-source="email">Email Scans</button>
+      <button type="button" class="tab-pill" data-source="typosquat">Typosquat</button>
+    </div>
+
+    <span class="spacer"></span>
+
+    <select id="daysFilter" aria-label="Date range">
+      <option value="0">All dates</option>
+      <option value="1">Last 24h</option>
+      <option value="7">Last 7d</option>
+      <option value="30">Last 30d</option>
+    </select>
+    <button type="button" id="toggleColsBtn" class="btn btn-secondary">Columns</button>
+  </div>
+
+  <div id="colDrawer" class="col-toggles" style="display: none;">
+    <label><input type="checkbox" class="col-chk" data-col="hosting" checked /> Hosting Provider</label>
+    <label><input type="checkbox" class="col-chk" data-col="disposition" checked /> Disposition</label>
+    <label><input type="checkbox" class="col-chk" data-col="date" checked /> Detection Date</label>
+    <label><input type="checkbox" class="col-chk" data-col="brand" checked /> Brand</label>
+    <label><input type="checkbox" class="col-chk" data-col="ip" checked /> IP Address</label>
+    <label><input type="checkbox" class="col-chk" data-col="source" checked /> Source</label>
+    <label><input type="checkbox" class="col-chk" data-col="score" checked /> Score</label>
+  </div>
+
+  <div class="toolbar">
+    <input type="text" id="searchInput" placeholder="Search URL, IP, hosting provider, or brand..." style="max-width: 360px;" />
+    <select id="verdictFilter">
+      <option value="">All dispositions</option>
+      <option value="phishing">Phish only</option>
+      <option value="safe">Safe only</option>
+    </select>
+    <select id="riskFilter">
+      <option value="">All risk tiers</option>
+      <option value="CRITICAL">CRITICAL</option>
+      <option value="HIGH">HIGH</option>
+      <option value="MEDIUM">MEDIUM</option>
+      <option value="LOW">LOW</option>
+      <option value="MINIMAL">MINIMAL</option>
+    </select>
+    <span class="spacer"></span>
+    <span id="scanCount" class="note-line" style="margin: 0;">0 records</span>
+  </div>
+
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th data-col="hosting">Hosting Provider</th>
+          <th data-col="disposition">Disposition</th>
+          <th data-col="date">Detection Date</th>
+          <th data-col="brand">Brand</th>
+          <th>Source URL</th>
+          <th data-col="ip">IP Address</th>
+          <th data-col="source">Source</th>
+          <th data-col="score">Score</th>
+        </tr>
+      </thead>
+      <tbody id="scansBody">
+        <tr><td colspan="8" class="empty-state">Loading scans...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div id="detailPanel" class="panel" style="display: none;">
+  <div class="panel-head">
+    <span class="panel-title">Scan Detail &amp; Indicators</span>
+    <button type="button" id="closeDetail" class="btn btn-secondary" style="padding: 4px 10px; font-size: 12px;">Close</button>
+  </div>
+  <div id="detailUrl" class="url-box"></div>
+  <ul id="detailIndicators" class="indicator-list"></ul>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const sourceTabs = document.querySelectorAll("#sourceTabs .tab-pill");
+  const daysFilter = document.getElementById("daysFilter");
+  const searchInput = document.getElementById("searchInput");
+  const verdictFilter = document.getElementById("verdictFilter");
+  const riskFilter = document.getElementById("riskFilter");
+  const scanCount = document.getElementById("scanCount");
+  const scansBody = document.getElementById("scansBody");
+  const exportLink = document.getElementById("exportLink");
+  const clearBtn = document.getElementById("clearBtn");
+  const toggleColsBtn = document.getElementById("toggleColsBtn");
+  const colDrawer = document.getElementById("colDrawer");
+  const detailPanel = document.getElementById("detailPanel");
+  const detailUrl = document.getElementById("detailUrl");
+  const detailIndicators = document.getElementById("detailIndicators");
+
+  let activeSource = "";
+
+  const urlParams = new URLSearchParams(window.location.search);
+  if (urlParams.get("verdict")) verdictFilter.value = urlParams.get("verdict");
+
+  function applyColumnVisibility() {
+    document.querySelectorAll(".col-chk").forEach((chk) => {
+      const col = chk.getAttribute("data-col");
+      document.querySelectorAll(`[data-col="${col}"]`).forEach((el) => {
+        if (el.tagName === "INPUT") return;
+        el.classList.toggle("hidden-col", !chk.checked);
+      });
+    });
+  }
+
+  function buildParams() {
+    const p = new URLSearchParams();
+    if (activeSource) p.set("source", activeSource);
+    if (daysFilter.value !== "0") p.set("days", daysFilter.value);
+    if (searchInput.value.trim()) p.set("q", searchInput.value.trim());
+    if (verdictFilter.value) p.set("verdict", verdictFilter.value);
+    if (riskFilter.value) p.set("risk", riskFilter.value);
+    return p;
+  }
+
+  function showDetail(row) {
+    detailUrl.textContent = row.url;
+    detailIndicators.textContent = "";
+    const indicators = Array.isArray(row.indicators) ? row.indicators : [];
+    if (!indicators.length) {
+      const li = document.createElement("li");
+      li.className = "indicator-row";
+      li.textContent = "No indicators stored.";
+      detailIndicators.appendChild(li);
+    } else {
+      for (const item of indicators) {
+        const li = document.createElement("li");
+        li.className = "indicator-row";
+        const sev = ["high", "medium", "low", "info"].includes(item.severity) ? item.severity : "info";
+        const tag = document.createElement("span");
+        tag.className = "tag tag-" + sev;
+        tag.textContent = sev;
+        const wrap = document.createElement("div");
+        const t = document.createElement("div");
+        t.className = "ind-title";
+        t.textContent = item.title || "";
+        const d = document.createElement("div");
+        d.className = "ind-detail";
+        d.textContent = item.detail || "";
+        wrap.append(t, d);
+        li.append(tag, wrap);
+        detailIndicators.appendChild(li);
+      }
+    }
+    detailPanel.style.display = "block";
+    detailPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  async function loadScans() {
+    const params = buildParams();
+    exportLink.href = "/api/history/export?" + params.toString();
+    params.set("limit", "200");
+
+    const resp = await fetch("/api/history?" + params.toString());
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const rows = data.scans || [];
+    scanCount.textContent = `${rows.length} record${rows.length === 1 ? "" : "s"}`;
+    scansBody.textContent = "";
+
+    if (!rows.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 8;
+      td.className = "empty-state";
+      td.textContent = "No scans match the selected filters.";
+      tr.appendChild(td);
+      scansBody.appendChild(tr);
+      return;
+    }
+
+    for (const row of rows) {
+      const tr = document.createElement("tr");
+      tr.style.cursor = "pointer";
+      tr.addEventListener("click", () => showDetail(row));
+
+      const tdHostProv = document.createElement("td");
+      tdHostProv.setAttribute("data-col", "hosting");
+      tdHostProv.textContent = row.hosting_provider || "Unknown";
+
+      const tdDisp = document.createElement("td");
+      tdDisp.setAttribute("data-col", "disposition");
+      const vTag = document.createElement("span");
+      vTag.className = "tag " + (row.is_phishing ? "tag-phishing" : "tag-safe");
+      vTag.textContent = row.is_phishing ? "Phish" : "Safe";
+      tdDisp.appendChild(vTag);
+
+      const tdDate = document.createElement("td");
+      tdDate.className = "mono";
+      tdDate.setAttribute("data-col", "date");
+      tdDate.textContent = (row.created_at || "").replace("T", " ").slice(0, 19);
+
+      const tdBrand = document.createElement("td");
+      tdBrand.className = "mono";
+      tdBrand.setAttribute("data-col", "brand");
+      tdBrand.textContent = row.brand || "-";
+
+      const tdUrl = document.createElement("td");
+      tdUrl.className = "url-cell";
+      tdUrl.title = row.url;
+      tdUrl.textContent = row.url;
+
+      const tdIp = document.createElement("td");
+      tdIp.className = "mono";
+      tdIp.setAttribute("data-col", "ip");
+      tdIp.textContent = row.ip_address || "-";
+
+      const tdSource = document.createElement("td");
+      tdSource.className = "mono";
+      tdSource.setAttribute("data-col", "source");
+      tdSource.textContent = row.source;
+
+      const tdScore = document.createElement("td");
+      tdScore.className = "mono";
+      tdScore.setAttribute("data-col", "score");
+      tdScore.textContent = `${Math.round(row.probability * 1000) / 10}%`;
+
+      tr.append(tdHostProv, tdDisp, tdDate, tdBrand, tdUrl, tdIp, tdSource, tdScore);
+      scansBody.appendChild(tr);
+    }
+    applyColumnVisibility();
+  }
+
+  sourceTabs.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      sourceTabs.forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      activeSource = btn.getAttribute("data-source") || "";
+      loadScans();
+    });
+  });
+
+  toggleColsBtn.addEventListener("click", () => {
+    colDrawer.style.display = colDrawer.style.display === "none" ? "flex" : "none";
+  });
+
+  document.querySelectorAll(".col-chk").forEach((chk) => {
+    chk.addEventListener("change", applyColumnVisibility);
+  });
+
+  let timer = null;
+  searchInput.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(loadScans, 200);
+  });
+  daysFilter.addEventListener("change", loadScans);
+  verdictFilter.addEventListener("change", loadScans);
+  riskFilter.addEventListener("change", loadScans);
+  document.getElementById("closeDetail").addEventListener("click", () => {
+    detailPanel.style.display = "none";
+  });
+
+  clearBtn.addEventListener("click", async () => {
+    const resp = await fetch("/api/history/clear", { method: "POST" });
+    if (resp.ok) {
+      detailPanel.style.display = "none";
+      loadScans();
+    }
+  });
+
+  loadScans();
+</script>
+{% endblock %}

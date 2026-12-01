@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% block title %}All Email Analysis — Phishing Detection{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>All Email Analysis</h1>
+    <p>Links extracted from uploaded .eml files and pasted email messages.</p>
+  </div>
+  <div style="display: flex; gap: 8px;">
+    <a href="/email" class="btn btn-primary">New Email Scan</a>
+    <a href="/api/history/export?source=email" class="btn btn-secondary">Export CSV</a>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="toolbar">
+    <input type="text" id="emSearch" placeholder="Search email URLs or hosts..." style="max-width: 340px;" />
+    <select id="emVerdict">
+      <option value="">All dispositions</option>
+      <option value="phishing">Phishing only</option>
+      <option value="safe">Safe only</option>
+    </select>
+    <span class="spacer"></span>
+    <span id="emCount" class="note-line" style="margin: 0;">0 records</span>
+  </div>
+
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Detection Date</th>
+          <th>Host</th>
+          <th>Brand</th>
+          <th>URL</th>
+          <th>Disposition</th>
+          <th>Risk</th>
+          <th>Score</th>
+        </tr>
+      </thead>
+      <tbody id="emHistBody">
+        <tr><td colspan="7" class="empty-state">Loading email scans...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const emSearch = document.getElementById("emSearch");
+  const emVerdict = document.getElementById("emVerdict");
+  const emCount = document.getElementById("emCount");
+  const emHistBody = document.getElementById("emHistBody");
+
+  async function loadEmailHistory() {
+    const p = new URLSearchParams({ source: "email", limit: "200" });
+    if (emSearch.value.trim()) p.set("q", emSearch.value.trim());
+    if (emVerdict.value) p.set("verdict", emVerdict.value);
+
+    const resp = await fetch("/api/history?" + p.toString());
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const rows = data.scans || [];
+    emCount.textContent = `${rows.length} record${rows.length === 1 ? "" : "s"}`;
+    emHistBody.textContent = "";
+
+    if (!rows.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 7;
+      td.className = "empty-state";
+      td.textContent = "No email scans recorded yet.";
+      tr.appendChild(td);
+      emHistBody.appendChild(tr);
+      return;
+    }
+
+    for (const row of rows) {
+      const tr = document.createElement("tr");
+      const tdDate = document.createElement("td");
+      tdDate.className = "mono";
+      tdDate.textContent = (row.created_at || "").replace("T", " ").slice(0, 19);
+
+      const tdHost = document.createElement("td");
+      tdHost.className = "mono";
+      tdHost.textContent = row.host;
+
+      const tdBrand = document.createElement("td");
+      tdBrand.className = "mono";
+      tdBrand.textContent = row.brand || "-";
+
+      const tdUrl = document.createElement("td");
+      tdUrl.className = "url-cell";
+      tdUrl.title = row.url;
+      tdUrl.textContent = row.url;
+
+      const tdDisp = document.createElement("td");
+      const vTag = document.createElement("span");
+      vTag.className = "tag " + (row.is_phishing ? "tag-phishing" : "tag-safe");
+      vTag.textContent = row.is_phishing ? "Phish" : "Safe";
+      tdDisp.appendChild(vTag);
+
+      const tdRisk = document.createElement("td");
+      const rTag = document.createElement("span");
+      rTag.className = "tag tag-" + row.risk_level;
+      rTag.textContent = row.risk_level;
+      tdRisk.appendChild(rTag);
+
+      const tdScore = document.createElement("td");
+      tdScore.className = "mono";
+      tdScore.textContent = `${Math.round(row.probability * 1000) / 10}%`;
+
+      tr.append(tdDate, tdHost, tdBrand, tdUrl, tdDisp, tdRisk, tdScore);
+      emHistBody.appendChild(tr);
+    }
+  }
+
+  let timer = null;
+  emSearch.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(loadEmailHistory, 200);
+  });
+  emVerdict.addEventListener("change", loadEmailHistory);
+  loadEmailHistory();
+</script>
+{% endblock %}

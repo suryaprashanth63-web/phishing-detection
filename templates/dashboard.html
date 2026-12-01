@@ -1,0 +1,392 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — Phishing Detection{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Dashboard</h1>
+    <p>Real-time local phishing detection telemetry, hosting analytics, and quick URL inspection.</p>
+  </div>
+  <select id="rangeFilter" aria-label="Date range filter">
+    <option value="0">All time</option>
+    <option value="1">Last 24 hours</option>
+    <option value="7">Last 7 days</option>
+    <option value="30">Last 30 days</option>
+  </select>
+</div>
+
+<div id="dashError" class="alert" role="alert"></div>
+
+<form id="quickScanForm" class="panel" novalidate>
+  <label for="quickUrl" class="field-label">Quick URL Scan (ML + Live DNS / TLS / WHOIS)</label>
+  <div class="input-group">
+    <input type="text" id="quickUrl" placeholder="Paste any URL (e.g. https://paypa1.com/signin or https://github.com)"
+           autocomplete="off" spellcheck="false" required />
+    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);padding:0 6px;">
+      <input type="checkbox" id="quickEnrich" checked /> Live DNS/TLS/WHOIS
+    </label>
+    <button type="submit" id="quickBtn" class="btn btn-primary">Scan URL</button>
+    <a href="/live-scan" class="btn btn-secondary">Bulk / Advanced</a>
+  </div>
+
+  <div id="quickResult" style="display: none; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border-subtle);">
+    <div class="panel-head" style="margin-bottom: 6px;">
+      <span id="quickVerdict" style="font-size: 16px; font-weight: 600;"></span>
+      <span id="quickRisk" class="tag"></span>
+    </div>
+    <div id="quickCheckedUrl" class="url-box"></div>
+    <div class="meter"><div id="quickBar" class="meter-fill"></div></div>
+    <p id="quickProbText" class="meter-caption"></p>
+
+    <div class="two-col" style="margin-top: 14px;">
+      <div>
+        <div class="panel-title" style="margin-bottom: 8px;">Detected Threat Indicators</div>
+        <ul id="quickIndicators" class="indicator-list"></ul>
+      </div>
+      <div>
+        <div class="panel-title" style="margin-bottom: 8px;">Live Domain &amp; TLS Intelligence</div>
+        <table class="kv-table"><tbody id="quickIntelBody"></tbody></table>
+      </div>
+    </div>
+  </div>
+</form>
+
+<div class="kpi-strip">
+  <div class="kpi-cell">
+    <div class="kpi-label">Total Live Scans</div>
+    <div class="kpi-val" id="kpiTotal">0</div>
+  </div>
+  <div class="kpi-cell">
+    <div class="kpi-label">API / Single Scans</div>
+    <div class="kpi-val" id="kpiSingle">0</div>
+  </div>
+  <div class="kpi-cell">
+    <div class="kpi-label">Bulk Scans</div>
+    <div class="kpi-val" id="kpiBulk">0</div>
+  </div>
+  <div class="kpi-cell">
+    <div class="kpi-label">Email Scans</div>
+    <div class="kpi-val" id="kpiEmail">0</div>
+  </div>
+  <div class="kpi-cell">
+    <div class="kpi-label">Targeted Brands</div>
+    <div class="kpi-val" id="kpiBrands">0</div>
+  </div>
+  <div class="kpi-cell">
+    <div class="kpi-label">Phishing Detected</div>
+    <div class="kpi-val" id="kpiPhish" style="color: var(--bad);">0</div>
+  </div>
+</div>
+
+<div class="two-col">
+  <div class="panel">
+    <div class="panel-head">
+      <span class="panel-title">Phish and Scam Site Detection</span>
+      <span id="phishRate" class="note-line" style="margin: 0;">0% phishing</span>
+    </div>
+    <div class="chart-wrap">
+      <svg id="donutSvg" width="132" height="132" viewBox="0 0 132 132" aria-label="Phishing vs Safe chart">
+        <circle cx="66" cy="66" r="50" fill="none" stroke="#25272e" stroke-width="16"></circle>
+        <circle id="donutSafeArc" cx="66" cy="66" r="50" fill="none" stroke="var(--ok)" stroke-width="16"
+                stroke-dasharray="0 314.16" transform="rotate(-90 66 66)"></circle>
+        <circle id="donutPhishArc" cx="66" cy="66" r="50" fill="none" stroke="var(--bad)" stroke-width="16"
+                stroke-dasharray="0 314.16" transform="rotate(-90 66 66)"></circle>
+        <text id="donutCenter" x="66" y="71" text-anchor="middle" fill="#eceef2" font-size="16" font-weight="700" font-family="monospace">0%</text>
+      </svg>
+      <div id="riskBars" style="flex: 1; min-width: 210px;"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <span class="panel-title">Top 10 Phish and Scam Site Hosting</span>
+      <a href="/all-scans?verdict=phishing" style="font-size: 12.5px;">All Scans</a>
+    </div>
+    <div id="topHostingBox" class="empty-state">No hosting telemetry yet.</div>
+  </div>
+</div>
+
+<div class="two-col">
+  <div class="panel">
+    <div class="panel-head">
+      <span class="panel-title">Top Flagged Domains</span>
+    </div>
+    <div id="topHostsBox" class="empty-state">No flagged domains yet.</div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <span class="panel-title">Top Triggered Indicators</span>
+    </div>
+    <div id="topIndBox" class="empty-state">Run scans to populate indicator stats.</div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const rangeFilter = document.getElementById("rangeFilter");
+  const quickScanForm = document.getElementById("quickScanForm");
+  const quickUrl = document.getElementById("quickUrl");
+  const quickEnrich = document.getElementById("quickEnrich");
+  const quickBtn = document.getElementById("quickBtn");
+  const dashError = document.getElementById("dashError");
+  const quickResult = document.getElementById("quickResult");
+  const quickVerdict = document.getElementById("quickVerdict");
+  const quickRisk = document.getElementById("quickRisk");
+  const quickCheckedUrl = document.getElementById("quickCheckedUrl");
+  const quickBar = document.getElementById("quickBar");
+  const quickProbText = document.getElementById("quickProbText");
+  const quickIndicators = document.getElementById("quickIndicators");
+  const quickIntelBody = document.getElementById("quickIntelBody");
+
+  const riskColors = {
+    CRITICAL: "var(--bad)",
+    HIGH: "var(--bad)",
+    MEDIUM: "var(--warn)",
+    LOW: "var(--ok)",
+    MINIMAL: "var(--ok)",
+  };
+
+  function addKv(tbody, k, v) {
+    const tr = document.createElement("tr");
+    const td1 = document.createElement("td");
+    td1.textContent = k;
+    const td2 = document.createElement("td");
+    td2.textContent = v;
+    tr.append(td1, td2);
+    tbody.appendChild(tr);
+  }
+
+  function renderSimpleTable(container, rows, keyProp, col1, col2, emptyText) {
+    container.textContent = "";
+    container.className = "";
+    if (!rows || rows.length === 0) {
+      container.className = "empty-state";
+      container.textContent = emptyText;
+      return;
+    }
+    const table = document.createElement("table");
+    table.className = "data-table";
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    const th1 = document.createElement("th");
+    th1.textContent = col1;
+    const th2 = document.createElement("th");
+    th2.textContent = col2;
+    hr.append(th1, th2);
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const r of rows) {
+      const tr = document.createElement("tr");
+      const td1 = document.createElement("td");
+      td1.textContent = r[keyProp] || "";
+      if (keyProp === "host") td1.className = "mono";
+      const td2 = document.createElement("td");
+      td2.className = "mono";
+      td2.textContent = String(r.count);
+      tr.append(td1, td2);
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    container.appendChild(table);
+  }
+
+  function renderDonut(phishingCount, safeCount) {
+    const total = phishingCount + safeCount;
+    const circ = 2 * Math.PI * 50; // ~314.16
+    const phishArc = document.getElementById("donutPhishArc");
+    const safeArc = document.getElementById("donutSafeArc");
+    const center = document.getElementById("donutCenter");
+
+    if (total === 0) {
+      phishArc.setAttribute("stroke-dasharray", `0 ${circ}`);
+      safeArc.setAttribute("stroke-dasharray", `0 ${circ}`);
+      center.textContent = "0%";
+      return;
+    }
+    const phishLen = (phishingCount / total) * circ;
+    const safeLen = (safeCount / total) * circ;
+    safeArc.setAttribute("stroke-dasharray", `${safeLen.toFixed(2)} ${circ}`);
+    safeArc.setAttribute("stroke-dashoffset", "0");
+    phishArc.setAttribute("stroke-dasharray", `${phishLen.toFixed(2)} ${circ}`);
+    phishArc.setAttribute("stroke-dashoffset", `${(-safeLen).toFixed(2)}`);
+    center.textContent = `${Math.round((phishingCount / total) * 100)}%`;
+  }
+
+  async function loadDashboard() {
+    const days = rangeFilter.value;
+    const resp = await fetch(`/api/analytics?days=${encodeURIComponent(days)}`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const tel = data.telemetry || {};
+    const src = tel.source_breakdown || {};
+
+    document.getElementById("kpiTotal").textContent = String(tel.total_scans ?? 0);
+    document.getElementById("kpiSingle").textContent = String((src.single ?? 0) + (src.api ?? 0));
+    document.getElementById("kpiBulk").textContent = String(src.bulk ?? 0);
+    document.getElementById("kpiEmail").textContent = String(src.email ?? 0);
+    document.getElementById("kpiBrands").textContent = String(tel.targeted_brands_count ?? 0);
+    document.getElementById("kpiPhish").textContent = String(tel.phishing_count ?? 0);
+    document.getElementById("phishRate").textContent = `${tel.phishing_rate ?? 0}% phishing`;
+
+    renderDonut(tel.phishing_count ?? 0, tel.safe_count ?? 0);
+
+    const riskBars = document.getElementById("riskBars");
+    riskBars.textContent = "";
+    const breakdown = tel.risk_breakdown || {};
+    const maxVal = Math.max(1, ...Object.values(breakdown));
+    for (const tier of ["CRITICAL", "HIGH", "MEDIUM", "LOW", "MINIMAL"]) {
+      const count = breakdown[tier] || 0;
+      const pct = Math.round((count / maxVal) * 100);
+      const row = document.createElement("div");
+      row.className = "bar-row";
+      const lbl = document.createElement("span");
+      lbl.className = "bar-row-label";
+      lbl.textContent = tier;
+      const track = document.createElement("div");
+      track.className = "bar-row-track";
+      const fill = document.createElement("div");
+      fill.className = "bar-row-fill";
+      fill.style.width = `${pct}%`;
+      fill.style.background = riskColors[tier];
+      track.appendChild(fill);
+      const val = document.createElement("span");
+      val.className = "bar-row-val";
+      val.textContent = String(count);
+      row.append(lbl, track, val);
+      riskBars.appendChild(row);
+    }
+
+    const hostingBox = document.getElementById("topHostingBox");
+    const providers = tel.top_hosting_providers || [];
+    hostingBox.textContent = "";
+    if (!providers.length) {
+      hostingBox.className = "empty-state";
+      hostingBox.textContent = "Scan phishing URLs with Live DNS enabled to populate hosting providers.";
+    } else {
+      hostingBox.className = "";
+      const maxP = Math.max(1, ...providers.map((p) => p.count));
+      for (const p of providers) {
+        const row = document.createElement("div");
+        row.className = "bar-row";
+        const lbl = document.createElement("span");
+        lbl.className = "bar-row-label";
+        lbl.style.width = "145px";
+        lbl.textContent = p.provider;
+        const track = document.createElement("div");
+        track.className = "bar-row-track";
+        const fill = document.createElement("div");
+        fill.className = "bar-row-fill";
+        fill.style.width = `${Math.round((p.count / maxP) * 100)}%`;
+        fill.style.background = "var(--accent)";
+        track.appendChild(fill);
+        const val = document.createElement("span");
+        val.className = "bar-row-val";
+        val.textContent = String(p.count);
+        row.append(lbl, track, val);
+        hostingBox.appendChild(row);
+      }
+    }
+
+    renderSimpleTable(
+      document.getElementById("topHostsBox"),
+      tel.top_flagged_hosts,
+      "host",
+      "Domain",
+      "Hits",
+      "No phishing domains detected in this window."
+    );
+    renderSimpleTable(
+      document.getElementById("topIndBox"),
+      tel.top_indicators,
+      "title",
+      "Signal",
+      "Count",
+      "No indicator data yet."
+    );
+  }
+
+  quickScanForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    dashError.textContent = "";
+    dashError.classList.remove("show");
+
+    const url = quickUrl.value.trim();
+    if (!url) {
+      dashError.textContent = "Enter a URL to scan.";
+      dashError.classList.add("show");
+      return;
+    }
+
+    quickBtn.disabled = true;
+    quickBtn.textContent = quickEnrich.checked ? "Scanning & Resolving..." : "Scanning...";
+    try {
+      const resp = await fetch("/predict", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, enrich: quickEnrich.checked }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `Server error (${resp.status})`);
+
+      const percent = Math.round(data.probability * 1000) / 10;
+      const phish = Boolean(data.is_phishing);
+      const risk = data.risk_level || (phish ? "HIGH" : "LOW");
+
+      quickVerdict.textContent = phish ? "Likely Phishing" : "Looks Safe";
+      quickVerdict.style.color = phish ? "var(--bad)" : "var(--ok)";
+      quickRisk.textContent = risk;
+      quickRisk.className = "tag tag-" + risk;
+      quickCheckedUrl.textContent = data.url;
+      quickBar.style.width = `${percent}%`;
+      quickBar.style.background = phish ? "var(--bad)" : "var(--ok)";
+      quickProbText.textContent = `Phishing probability: ${percent}%  |  Host: ${data.parsed?.host || "-"}  |  Brand: ${data.parsed?.brand || "none"}`;
+
+      quickIndicators.textContent = "";
+      for (const item of (data.indicators || [])) {
+        const li = document.createElement("li");
+        li.className = "indicator-row";
+        const sev = ["high", "medium", "low", "info"].includes(item.severity) ? item.severity : "info";
+        const tag = document.createElement("span");
+        tag.className = "tag tag-" + sev;
+        tag.textContent = sev;
+        const wrap = document.createElement("div");
+        const title = document.createElement("div");
+        title.className = "ind-title";
+        title.textContent = item.title || "";
+        const detail = document.createElement("div");
+        detail.className = "ind-detail";
+        detail.textContent = item.detail || "";
+        wrap.append(title, detail);
+        li.append(tag, wrap);
+        quickIndicators.appendChild(li);
+      }
+
+      quickIntelBody.textContent = "";
+      const intel = data.intel || {};
+      addKv(quickIntelBody, "IP Address", intel.ip_address || "-");
+      addKv(quickIntelBody, "Hosting Provider", intel.hosting_provider || "Unknown");
+      addKv(quickIntelBody, "Name Server", intel.name_server || "-");
+      addKv(quickIntelBody, "MX Records", intel.mx_records ? "True" : "False");
+      addKv(quickIntelBody, "TLS Issuer", intel.tls_issuer || "-");
+      addKv(quickIntelBody, "WHOIS Registrar", intel.registrar || "-");
+      addKv(quickIntelBody, "Domain Age", intel.domain_age_days !== null && intel.domain_age_days !== undefined ? `${intel.domain_age_days} days` : "-");
+
+      quickResult.style.display = "block";
+      loadDashboard();
+    } catch (err) {
+      dashError.textContent = err.message;
+      dashError.classList.add("show");
+    } finally {
+      quickBtn.disabled = false;
+      quickBtn.textContent = "Scan URL";
+    }
+  });
+
+  rangeFilter.addEventListener("change", loadDashboard);
+  loadDashboard();
+</script>
+{% endblock %}

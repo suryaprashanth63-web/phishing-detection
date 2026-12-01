@@ -1,0 +1,48 @@
+{
+  "trained_at_utc": "2026-12-01T11:03:56.618801+00:00",
+  "dataset_rows": 4000,
+  "phishing_rows": 2000,
+  "safe_rows": 2000,
+  "holdout_roc_auc": 1.0,
+  "holdout_pr_auc": 1.0,
+  "confusion_matrix": [
+    [
+      400,
+      0
+    ],
+    [
+      0,
+      400
+    ]
+  ],
+  "lexical_features": [
+    "url_length",
+    "host_length",
+    "path_length",
+    "query_length",
+    "num_dots",
+    "num_hyphens",
+    "num_underscores",
+    "num_slashes",
+    "num_digits",
+    "digit_ratio",
+    "num_params",
+    "num_subdomains",
+    "has_at_symbol",
+    "has_ip_host",
+    "has_punycode",
+    "is_https",
+    "has_nonstandard_port",
+    "has_double_slash_redirect",
+    "has_suspicious_tld",
+    "is_abused_hosting",
+    "is_shortener",
+    "lure_keyword_count",
+    "brand_impersonation",
+    "brand_typosquat",
+    "host_entropy",
+    "path_entropy",
+    "percent_encoded_count"
+  ],
+  "model_type": "FeatureUnion(char_wb_tfidf_3_5 + scaled_lexical) + LogisticRegression"
+}

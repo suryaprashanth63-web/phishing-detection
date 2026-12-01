@@ -1,0 +1,375 @@
+{% extends "base.html" %}
+{% block title %}Email Scanner — Phishing Detection{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Email Scanner</h1>
+    <p>Upload a .eml email file or paste raw email text to inspect headers, attachments, and embedded URLs.</p>
+  </div>
+  <div class="tab-pills">
+    <button type="button" class="tab-pill active" id="modeEmlBtn">Upload .eml File</button>
+    <button type="button" class="tab-pill" id="modeTextBtn">Paste Raw Text</button>
+  </div>
+</div>
+
+<div id="emailError" class="alert" role="alert"></div>
+
+<div id="emlModePanel" class="panel">
+  <div class="panel-head">
+    <span class="panel-title">Upload email here</span>
+    <span id="selectedFileName" class="note-line" style="margin: 0;">No file selected</span>
+  </div>
+
+  <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload .eml file">
+    <div class="dropzone-title">Drag &amp; drop or Upload</div>
+    <div class="dropzone-sub">File Format: .eml · Max size: 25 MB</div>
+    <input type="file" id="emlInput" accept=".eml" style="display: none;" />
+  </div>
+
+  <div class="toolbar" style="margin-top: 14px; margin-bottom: 0; justify-content: center;">
+    <button type="button" id="clearEmlBtn" class="btn btn-secondary">Clear</button>
+    <button type="button" id="scanEmlBtn" class="btn btn-primary" disabled>Scan</button>
+  </div>
+</div>
+
+<form id="textModePanel" class="panel" style="display: none;">
+  <label for="rawEmailText" class="field-label">Raw email / SMS / message text</label>
+  <textarea id="rawEmailText" placeholder="Paste email body or message text containing URLs..."></textarea>
+  <div class="toolbar" style="margin-top: 12px; margin-bottom: 0;">
+    <button type="submit" id="scanTextBtn" class="btn btn-primary">Extract &amp; Scan URLs</button>
+    <button type="button" id="clearTextBtn" class="btn btn-secondary">Clear</button>
+  </div>
+</form>
+
+<section id="emailResults" style="display: none;" aria-live="polite">
+  <div id="emlMetaWrap" class="two-col" style="display: none;">
+    <div class="panel">
+      <div class="panel-head"><span class="panel-title">Email Headers</span></div>
+      <table class="kv-table"><tbody id="emlHeadersBody"></tbody></table>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><span class="panel-title">Header &amp; Attachment Signals</span></div>
+      <ul id="emlSignalsList" class="indicator-list"></ul>
+    </div>
+  </div>
+
+  <div class="kpi-strip">
+    <div class="kpi-cell">
+      <div class="kpi-label">Extracted URLs</div>
+      <div class="kpi-val" id="emTotal">0</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="kpi-label">Likely Phishing</div>
+      <div class="kpi-val" id="emPhish" style="color: var(--bad);">0</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="kpi-label">Looks Safe</div>
+      <div class="kpi-val" id="emSafe" style="color: var(--ok);">0</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="kpi-label">Invalid URLs</div>
+      <div class="kpi-val" id="emInvalid" style="color: var(--warn);">0</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <span class="panel-title">Extracted URLs</span>
+      <a href="/email-history" class="btn btn-secondary">All Email Analysis</a>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>URL</th>
+            <th>Host</th>
+            <th>Disposition</th>
+            <th>Risk</th>
+            <th>Score</th>
+            <th>Top Signals</th>
+          </tr>
+        </thead>
+        <tbody id="emailBody"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const modeEmlBtn = document.getElementById("modeEmlBtn");
+  const modeTextBtn = document.getElementById("modeTextBtn");
+  const emlModePanel = document.getElementById("emlModePanel");
+  const textModePanel = document.getElementById("textModePanel");
+  const dropzone = document.getElementById("dropzone");
+  const emlInput = document.getElementById("emlInput");
+  const selectedFileName = document.getElementById("selectedFileName");
+  const clearEmlBtn = document.getElementById("clearEmlBtn");
+  const scanEmlBtn = document.getElementById("scanEmlBtn");
+  const rawEmailText = document.getElementById("rawEmailText");
+  const scanTextBtn = document.getElementById("scanTextBtn");
+  const clearTextBtn = document.getElementById("clearTextBtn");
+  const emailError = document.getElementById("emailError");
+  const emailResults = document.getElementById("emailResults");
+  const emlMetaWrap = document.getElementById("emlMetaWrap");
+  const emlHeadersBody = document.getElementById("emlHeadersBody");
+  const emlSignalsList = document.getElementById("emlSignalsList");
+  const emailBody = document.getElementById("emailBody");
+
+  let selectedFile = null;
+
+  function showErr(msg) {
+    emailError.textContent = msg;
+    emailError.classList.add("show");
+  }
+
+  function clearErr() {
+    emailError.textContent = "";
+    emailError.classList.remove("show");
+  }
+
+  function setFile(file) {
+    clearErr();
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".eml")) {
+      showErr("Only .eml files are supported.");
+      return;
+    }
+    selectedFile = file;
+    selectedFileName.textContent = `${file.name} (${Math.round(file.size / 1024)} KB)`;
+    scanEmlBtn.disabled = false;
+  }
+
+  function addHeaderRow(k, v) {
+    const tr = document.createElement("tr");
+    const td1 = document.createElement("td");
+    td1.textContent = k;
+    const td2 = document.createElement("td");
+    td2.textContent = v;
+    tr.append(td1, td2);
+    emlHeadersBody.appendChild(tr);
+  }
+
+  function renderResults(data, isEml) {
+    if (isEml && data.headers) {
+      emlHeadersBody.textContent = "";
+      addHeaderRow("Subject", data.headers.subject || "-");
+      addHeaderRow("From", data.headers.from || "-");
+      addHeaderRow("To", data.headers.to || "-");
+      addHeaderRow("Reply-To", data.headers.reply_to || "-");
+      addHeaderRow("Return-Path", data.headers.return_path || "-");
+      addHeaderRow("Date", data.headers.date || "-");
+
+      emlSignalsList.textContent = "";
+      const sigs = data.email_signals || [];
+      const atts = data.attachments || [];
+      if (!sigs.length && !atts.length) {
+        const li = document.createElement("li");
+        li.className = "indicator-row";
+        li.textContent = "No header mismatches or risky attachments detected.";
+        emlSignalsList.appendChild(li);
+      } else {
+        for (const s of sigs) {
+          const li = document.createElement("li");
+          li.className = "indicator-row";
+          const tag = document.createElement("span");
+          tag.className = "tag tag-" + (s.severity || "info");
+          tag.textContent = s.severity || "info";
+          const wrap = document.createElement("div");
+          const t = document.createElement("div");
+          t.className = "ind-title";
+          t.textContent = s.title || "";
+          const d = document.createElement("div");
+          d.className = "ind-detail";
+          d.textContent = s.detail || "";
+          wrap.append(t, d);
+          li.append(tag, wrap);
+          emlSignalsList.appendChild(li);
+        }
+        for (const a of atts) {
+          const li = document.createElement("li");
+          li.className = "indicator-row";
+          const tag = document.createElement("span");
+          tag.className = "tag " + (a.risky ? "tag-medium" : "tag-info");
+          tag.textContent = a.risky ? "risky" : "file";
+          const wrap = document.createElement("div");
+          const t = document.createElement("div");
+          t.className = "ind-title";
+          t.textContent = a.filename;
+          const d = document.createElement("div");
+          d.className = "ind-detail";
+          d.textContent = a.content_type;
+          wrap.append(t, d);
+          li.append(tag, wrap);
+          emlSignalsList.appendChild(li);
+        }
+      }
+      emlMetaWrap.style.display = "grid";
+    } else {
+      emlMetaWrap.style.display = "none";
+    }
+
+    document.getElementById("emTotal").textContent = data.summary.total;
+    document.getElementById("emPhish").textContent = data.summary.phishing;
+    document.getElementById("emSafe").textContent = data.summary.safe;
+    document.getElementById("emInvalid").textContent = data.summary.invalid ?? 0;
+
+    emailBody.textContent = "";
+    const rows = data.results || [];
+    if (!rows.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.className = "empty-state";
+      td.textContent = "No http(s) or www URLs found in this message.";
+      tr.appendChild(td);
+      emailBody.appendChild(tr);
+    } else {
+      for (const row of rows) {
+        const tr = document.createElement("tr");
+        const tdUrl = document.createElement("td");
+        tdUrl.className = "url-cell";
+        tdUrl.title = row.url || "";
+        tdUrl.textContent = row.url || "";
+
+        const tdHost = document.createElement("td");
+        tdHost.className = "mono";
+        tdHost.textContent = row.parsed?.host || "-";
+
+        const tdDisp = document.createElement("td");
+        const tdRisk = document.createElement("td");
+        const tdProb = document.createElement("td");
+        tdProb.className = "mono";
+        const tdSigs = document.createElement("td");
+
+        if (row.error) {
+          const eTag = document.createElement("span");
+          eTag.className = "tag tag-MEDIUM";
+          eTag.textContent = "Invalid";
+          tdDisp.appendChild(eTag);
+          tdRisk.textContent = "-";
+          tdProb.textContent = "-";
+          tdSigs.textContent = row.error;
+        } else {
+          const vTag = document.createElement("span");
+          vTag.className = "tag " + (row.is_phishing ? "tag-phishing" : "tag-safe");
+          vTag.textContent = row.is_phishing ? "Phish" : "Safe";
+          tdDisp.appendChild(vTag);
+
+          const rTag = document.createElement("span");
+          rTag.className = "tag tag-" + row.risk_level;
+          rTag.textContent = row.risk_level;
+          tdRisk.appendChild(rTag);
+
+          tdProb.textContent = `${Math.round(row.probability * 1000) / 10}%`;
+          const sigs = (row.indicators || [])
+            .filter((i) => i.severity === "high" || i.severity === "medium")
+            .map((i) => i.title);
+          tdSigs.textContent = sigs.length ? sigs.slice(0, 2).join("; ") : "No high/medium flags";
+        }
+        tr.append(tdUrl, tdHost, tdDisp, tdRisk, tdProb, tdSigs);
+        emailBody.appendChild(tr);
+      }
+    }
+    emailResults.style.display = "block";
+  }
+
+  modeEmlBtn.addEventListener("click", () => {
+    modeEmlBtn.classList.add("active");
+    modeTextBtn.classList.remove("active");
+    emlModePanel.style.display = "block";
+    textModePanel.style.display = "none";
+    clearErr();
+  });
+
+  modeTextBtn.addEventListener("click", () => {
+    modeTextBtn.classList.add("active");
+    modeEmlBtn.classList.remove("active");
+    textModePanel.style.display = "block";
+    emlModePanel.style.display = "none";
+    clearErr();
+  });
+
+  dropzone.addEventListener("click", () => emlInput.click());
+  dropzone.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") emlInput.click();
+  });
+  emlInput.addEventListener("change", () => setFile(emlInput.files && emlInput.files[0]));
+
+  dropzone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropzone.classList.add("dragover");
+  });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+  dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("dragover");
+    if (e.dataTransfer && e.dataTransfer.files.length) {
+      setFile(e.dataTransfer.files[0]);
+    }
+  });
+
+  clearEmlBtn.addEventListener("click", () => {
+    selectedFile = null;
+    emlInput.value = "";
+    selectedFileName.textContent = "No file selected";
+    scanEmlBtn.disabled = true;
+    clearErr();
+    emailResults.style.display = "none";
+  });
+
+  scanEmlBtn.addEventListener("click", async () => {
+    if (!selectedFile) return;
+    clearErr();
+    scanEmlBtn.disabled = true;
+    scanEmlBtn.textContent = "Scanning...";
+    try {
+      const formData = new FormData();
+      formData.append("file", selectedFile);
+      const resp = await fetch("/api/scan-eml", { method: "POST", body: formData });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `Server error (${resp.status})`);
+      renderResults(data, true);
+    } catch (err) {
+      showErr(err.message);
+    } finally {
+      scanEmlBtn.disabled = !selectedFile;
+      scanEmlBtn.textContent = "Scan";
+    }
+  });
+
+  clearTextBtn.addEventListener("click", () => {
+    rawEmailText.value = "";
+    clearErr();
+    emailResults.style.display = "none";
+  });
+
+  textModePanel.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearErr();
+    if (!rawEmailText.value.trim()) {
+      showErr("Paste email or message text first.");
+      return;
+    }
+    scanTextBtn.disabled = true;
+    scanTextBtn.textContent = "Scanning...";
+    try {
+      const resp = await fetch("/api/extract-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: rawEmailText.value }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `Server error (${resp.status})`);
+      renderResults(data, false);
+    } catch (err) {
+      showErr(err.message);
+    } finally {
+      scanTextBtn.disabled = false;
+      scanTextBtn.textContent = "Extract & Scan URLs";
+    }
+  });
+</script>
+{% endblock %}

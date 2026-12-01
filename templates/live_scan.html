@@ -1,0 +1,355 @@
+{% extends "base.html" %}
+{% block title %}Live Scan — Phishing Detection{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Live URL Scanner</h1>
+    <p>Scan single or multiple URLs with ML classification and optional passive DNS, TLS, and WHOIS enrichment.</p>
+  </div>
+</div>
+
+<div id="scanError" class="alert" role="alert"></div>
+
+<form id="scanForm" class="panel">
+  <div class="toolbar" style="margin-bottom: 14px;">
+    <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--text);">
+      <input type="checkbox" id="enrichToggle" checked />
+      Live DNS / TLS / WHOIS Check
+    </label>
+    <div style="display:inline-flex;align-items:center;gap:8px;margin-left:12px;">
+      <span class="field-label" style="margin:0;">Scan Timeout:</span>
+      <input type="range" id="timeoutSlider" min="1" max="5" step="1" value="2" />
+      <span id="timeoutVal" class="mono" style="font-size:12px;color:var(--muted);">2s</span>
+    </div>
+    <span class="spacer"></span>
+    <button type="button" id="resetAllBtn" class="btn btn-secondary" style="padding: 4px 10px; font-size: 12px;">Reset All</button>
+  </div>
+
+  <label for="scanUrls" class="field-label">Please enter a new URL on each line <span id="lineCount" class="mono">(0/100)</span></label>
+  <textarea id="scanUrls" placeholder="Enter website URLs to scan for phishing checks"></textarea>
+
+  <div class="toolbar" style="margin-top: 12px; margin-bottom: 0;">
+    <button type="submit" id="scanBtn" class="btn btn-primary">Run Live Scan</button>
+    <label class="btn btn-secondary" style="margin: 0; cursor: pointer;">
+      Load .txt / .csv
+      <input type="file" id="scanFile" accept=".txt,.csv" style="display: none;" />
+    </label>
+    <span class="spacer"></span>
+    <span class="note-line" style="margin: 0;">Valid scans are saved automatically to All Scans.</span>
+  </div>
+</form>
+
+<section id="scanResults" style="display: none;" aria-live="polite">
+  <div class="kpi-strip">
+    <div class="kpi-cell">
+      <div class="kpi-label">Processed</div>
+      <div class="kpi-val" id="sumTotal">0</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="kpi-label">Likely Phishing</div>
+      <div class="kpi-val" id="sumPhish" style="color: var(--bad);">0</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="kpi-label">Looks Safe</div>
+      <div class="kpi-val" id="sumSafe" style="color: var(--ok);">0</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="kpi-label">Invalid / Rejected</div>
+      <div class="kpi-val" id="sumInvalid" style="color: var(--warn);">0</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <span class="panel-title">Live Scan Results (click a row to inspect indicators &amp; DNS/TLS/WHOIS)</span>
+      <button type="button" id="exportCsvBtn" class="btn btn-secondary">Export CSV</button>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>URL</th>
+            <th>IP Address</th>
+            <th>Hosting Provider</th>
+            <th>Brand</th>
+            <th>Disposition</th>
+            <th>Risk</th>
+            <th>Score</th>
+          </tr>
+        </thead>
+        <tbody id="scanBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="inspectPanel" class="panel" style="display: none;">
+    <div class="panel-head">
+      <span class="panel-title">Detailed Threat &amp; Domain Intelligence</span>
+      <button type="button" id="closeInspect" class="btn btn-secondary" style="padding: 4px 10px; font-size: 12px;">Close</button>
+    </div>
+    <div id="inspectUrl" class="url-box"></div>
+    <div class="two-col">
+      <div>
+        <div class="panel-title" style="margin-bottom: 8px;">Detected Indicators</div>
+        <ul id="inspectIndicators" class="indicator-list"></ul>
+      </div>
+      <div>
+        <div class="panel-title" style="margin-bottom: 8px;">Passive DNS / TLS / WHOIS</div>
+        <table class="kv-table"><tbody id="inspectIntelBody"></tbody></table>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const scanForm = document.getElementById("scanForm");
+  const scanUrls = document.getElementById("scanUrls");
+  const scanFile = document.getElementById("scanFile");
+  const enrichToggle = document.getElementById("enrichToggle");
+  const timeoutSlider = document.getElementById("timeoutSlider");
+  const timeoutVal = document.getElementById("timeoutVal");
+  const resetAllBtn = document.getElementById("resetAllBtn");
+  const scanBtn = document.getElementById("scanBtn");
+  const scanError = document.getElementById("scanError");
+  const lineCount = document.getElementById("lineCount");
+  const scanResults = document.getElementById("scanResults");
+  const scanBody = document.getElementById("scanBody");
+  const exportCsvBtn = document.getElementById("exportCsvBtn");
+  const inspectPanel = document.getElementById("inspectPanel");
+  const inspectUrl = document.getElementById("inspectUrl");
+  const inspectIndicators = document.getElementById("inspectIndicators");
+  const inspectIntelBody = document.getElementById("inspectIntelBody");
+
+  let lastResults = [];
+
+  timeoutSlider.addEventListener("input", () => {
+    timeoutVal.textContent = `${timeoutSlider.value}s`;
+  });
+
+  function parseLines(raw) {
+    return raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  }
+
+  function updateCount() {
+    lineCount.textContent = `(${parseLines(scanUrls.value).length}/100)`;
+  }
+
+  function csvCell(val) {
+    let s = String(val ?? "");
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+
+  function addIntelRow(k, v) {
+    const tr = document.createElement("tr");
+    const td1 = document.createElement("td");
+    td1.textContent = k;
+    const td2 = document.createElement("td");
+    td2.textContent = v;
+    tr.append(td1, td2);
+    inspectIntelBody.appendChild(tr);
+  }
+
+  function showInspect(row) {
+    if (row.error) return;
+    inspectUrl.textContent = row.url;
+    inspectIndicators.textContent = "";
+    for (const item of (row.indicators || [])) {
+      const li = document.createElement("li");
+      li.className = "indicator-row";
+      const sev = ["high", "medium", "low", "info"].includes(item.severity) ? item.severity : "info";
+      const tag = document.createElement("span");
+      tag.className = "tag tag-" + sev;
+      tag.textContent = sev;
+      const wrap = document.createElement("div");
+      const t = document.createElement("div");
+      t.className = "ind-title";
+      t.textContent = item.title || "";
+      const d = document.createElement("div");
+      d.className = "ind-detail";
+      d.textContent = item.detail || "";
+      wrap.append(t, d);
+      li.append(tag, wrap);
+      inspectIndicators.appendChild(li);
+    }
+
+    inspectIntelBody.textContent = "";
+    const intel = row.intel || {};
+    addIntelRow("Host", row.parsed?.host || "-");
+    addIntelRow("IP Address", intel.ip_address || "-");
+    addIntelRow("Hosting Provider", intel.hosting_provider || "Unknown");
+    addIntelRow("Name Server", intel.name_server || "-");
+    addIntelRow("MX Records", intel.mx_records ? "True" : "False");
+    addIntelRow("TLS Issuer", intel.tls_issuer || "-");
+    addIntelRow("WHOIS Registrar", intel.registrar || "-");
+    addIntelRow("Domain Age", intel.domain_age_days !== null && intel.domain_age_days !== undefined ? `${intel.domain_age_days} days` : "-");
+
+    inspectPanel.style.display = "block";
+    inspectPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  scanUrls.addEventListener("input", updateCount);
+
+  scanFile.addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const text = await file.text();
+    const lines = text.split(/\r?\n/)
+      .map((l) => l.split(",")[0].replace(/^["']|["']$/g, "").trim())
+      .filter((l) => l && l.toLowerCase() !== "url");
+    scanUrls.value = lines.slice(0, 100).join("\n");
+    updateCount();
+    scanFile.value = "";
+  });
+
+  resetAllBtn.addEventListener("click", () => {
+    scanUrls.value = "";
+    updateCount();
+    scanError.textContent = "";
+    scanError.classList.remove("show");
+    scanResults.style.display = "none";
+    inspectPanel.style.display = "none";
+    lastResults = [];
+  });
+
+  document.getElementById("closeInspect").addEventListener("click", () => {
+    inspectPanel.style.display = "none";
+  });
+
+  scanForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    scanError.textContent = "";
+    scanError.classList.remove("show");
+    inspectPanel.style.display = "none";
+
+    const urls = parseLines(scanUrls.value);
+    if (!urls.length) {
+      scanError.textContent = "Enter at least one URL to scan.";
+      scanError.classList.add("show");
+      return;
+    }
+    if (urls.length > 100) {
+      scanError.textContent = "Maximum 100 URLs per scan batch.";
+      scanError.classList.add("show");
+      return;
+    }
+
+    scanBtn.disabled = true;
+    scanBtn.textContent = enrichToggle.checked ? "Scanning & Resolving..." : "Scanning...";
+
+    try {
+      const resp = await fetch("/api/bulk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          urls,
+          enrich: enrichToggle.checked,
+          timeout: Number(timeoutSlider.value),
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `Server error (${resp.status})`);
+
+      lastResults = data.results || [];
+      document.getElementById("sumTotal").textContent = data.summary.total;
+      document.getElementById("sumPhish").textContent = data.summary.phishing;
+      document.getElementById("sumSafe").textContent = data.summary.safe;
+      document.getElementById("sumInvalid").textContent = data.summary.invalid;
+
+      scanBody.textContent = "";
+      lastResults.forEach((row, i) => {
+        const tr = document.createElement("tr");
+        if (!row.error) {
+          tr.style.cursor = "pointer";
+          tr.addEventListener("click", () => showInspect(row));
+        }
+
+        const tdIdx = document.createElement("td");
+        tdIdx.className = "mono";
+        tdIdx.textContent = String(i + 1);
+
+        const tdUrl = document.createElement("td");
+        tdUrl.className = "url-cell";
+        tdUrl.title = row.url || "";
+        tdUrl.textContent = row.url || "";
+
+        const tdIp = document.createElement("td");
+        tdIp.className = "mono";
+        tdIp.textContent = row.intel?.ip_address || "-";
+
+        const tdHostProv = document.createElement("td");
+        tdHostProv.textContent = row.intel?.hosting_provider || "-";
+
+        const tdBrand = document.createElement("td");
+        tdBrand.className = "mono";
+        tdBrand.textContent = row.parsed?.brand || "-";
+
+        const tdVerdict = document.createElement("td");
+        const tdRisk = document.createElement("td");
+        const tdProb = document.createElement("td");
+        tdProb.className = "mono";
+
+        if (row.error) {
+          const tag = document.createElement("span");
+          tag.className = "tag tag-MEDIUM";
+          tag.textContent = "Invalid";
+          tdVerdict.appendChild(tag);
+          tdRisk.textContent = "-";
+          tdProb.textContent = row.error;
+        } else {
+          const vTag = document.createElement("span");
+          vTag.className = "tag " + (row.is_phishing ? "tag-phishing" : "tag-safe");
+          vTag.textContent = row.is_phishing ? "Phish" : "Safe";
+          tdVerdict.appendChild(vTag);
+
+          const rTag = document.createElement("span");
+          rTag.className = "tag tag-" + row.risk_level;
+          rTag.textContent = row.risk_level;
+          tdRisk.appendChild(rTag);
+
+          tdProb.textContent = `${Math.round(row.probability * 1000) / 10}%`;
+        }
+
+        tr.append(tdIdx, tdUrl, tdIp, tdHostProv, tdBrand, tdVerdict, tdRisk, tdProb);
+        scanBody.appendChild(tr);
+      });
+
+      scanResults.style.display = "block";
+      if (lastResults.length === 1 && !lastResults[0].error) {
+        showInspect(lastResults[0]);
+      }
+    } catch (err) {
+      scanError.textContent = err.message;
+      scanError.classList.add("show");
+    } finally {
+      scanBtn.disabled = false;
+      scanBtn.textContent = "Run Live Scan";
+    }
+  });
+
+  exportCsvBtn.addEventListener("click", () => {
+    if (!lastResults.length) return;
+    const header = ["url", "ip_address", "hosting_provider", "brand", "disposition", "risk_level", "probability", "error"].join(",");
+    const lines = lastResults.map((r) => [
+      csvCell(r.url),
+      csvCell(r.intel?.ip_address || "-"),
+      csvCell(r.intel?.hosting_provider || "-"),
+      csvCell(r.parsed?.brand || ""),
+      csvCell(r.error ? "invalid" : (r.is_phishing ? "phishing" : "safe")),
+      csvCell(r.risk_level || ""),
+      csvCell(r.probability ?? ""),
+      csvCell(r.error || ""),
+    ].join(","));
+    const blob = new Blob([[header, ...lines].join("\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "live_url_scan.csv";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+</script>
+{% endblock %}

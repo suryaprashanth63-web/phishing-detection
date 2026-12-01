@@ -1,0 +1,171 @@
+{% extends "base.html" %}
+{% block title %}Integrations — Phishing Detection{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Available Connectors &amp; API</h1>
+    <p>Integrate local phishing detection results into SIEM/SOAR pipelines or call the REST API using your personal key.</p>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="panel-head">
+    <span class="panel-title">Personal REST API Key</span>
+    <button type="button" id="regenKeyBtn" class="btn btn-secondary">Regenerate Key</button>
+  </div>
+  <div class="input-group">
+    <input type="text" id="apiKeyInput" value="{{ current_user.api_key if current_user else '' }}" readonly />
+    <button type="button" id="copyKeyBtn" class="btn btn-primary">Copy Key</button>
+  </div>
+  <p class="note-line">Pass via <span class="mono">X-API-Key</span> header when calling <span class="mono">POST http://127.0.0.1:5001/predict</span>.</p>
+</div>
+
+<div class="connector-grid">
+  <div class="connector-card">
+    <div>
+      <div class="connector-name">Splunk</div>
+      <p class="connector-desc">Ingest scan NDJSON events into Splunk HTTP Event Collector or custom index.</p>
+    </div>
+    <span class="tag tag-safe">NDJSON Ready</span>
+  </div>
+  <div class="connector-card">
+    <div>
+      <div class="connector-name">Sumo Logic</div>
+      <p class="connector-desc">Forward phishing URL detections and threat indicators via JSON webhook.</p>
+    </div>
+    <span class="tag tag-safe">JSON Webhook</span>
+  </div>
+  <div class="connector-card">
+    <div>
+      <div class="connector-name">Tines</div>
+      <p class="connector-desc">Trigger automated SOAR playbooks from <span class="mono">/predict</span> and <span class="mono">/api/scan-eml</span>.</p>
+    </div>
+    <span class="tag tag-safe">REST Ready</span>
+  </div>
+  <div class="connector-card">
+    <div>
+      <div class="connector-name">Cortex XSOAR</div>
+      <p class="connector-desc">Enrich incident URLs with ML score, DNS, TLS, and WHOIS domain age.</p>
+    </div>
+    <span class="tag tag-safe">REST Ready</span>
+  </div>
+</div>
+
+<div class="two-col">
+  <div class="panel">
+    <div class="panel-head"><span class="panel-title">Live API Test Console</span></div>
+    <form id="apiTestForm">
+      <div class="input-group" style="margin-bottom: 10px;">
+        <input type="text" id="apiTestUrl" value="https://paypa1.com/signin" />
+        <button type="submit" id="apiTestBtn" class="btn btn-primary">Send POST /predict</button>
+      </div>
+    </form>
+    <pre id="apiTestOut" class="code-block">Click "Send POST /predict" to view live JSON response.</pre>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <span class="panel-title">SIEM NDJSON Feed Preview</span>
+      <button type="button" id="refreshSiemBtn" class="btn btn-secondary">Refresh</button>
+    </div>
+    <pre id="siemPreview" class="code-block">Loading latest scan events...</pre>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="panel-head"><span class="panel-title">cURL Example (with X-API-Key &amp; Live DNS/TLS/WHOIS)</span></div>
+  <pre id="curlExample" class="code-block"></pre>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const apiKeyInput = document.getElementById("apiKeyInput");
+  const copyKeyBtn = document.getElementById("copyKeyBtn");
+  const regenKeyBtn = document.getElementById("regenKeyBtn");
+  const apiTestForm = document.getElementById("apiTestForm");
+  const apiTestUrl = document.getElementById("apiTestUrl");
+  const apiTestBtn = document.getElementById("apiTestBtn");
+  const apiTestOut = document.getElementById("apiTestOut");
+  const siemPreview = document.getElementById("siemPreview");
+  const curlExample = document.getElementById("curlExample");
+
+  function updateCurl() {
+    const key = apiKeyInput.value || "YOUR_API_KEY";
+    curlExample.textContent =
+`curl -X POST http://127.0.0.1:5001/predict \\
+  -H "Content-Type: application/json" \\
+  -H "X-API-Key: ${key}" \\
+  -d '{"url": "http://paypal-secure-login.verify-account.xyz/webscr", "enrich": true}'`;
+  }
+
+  copyKeyBtn.addEventListener("click", async () => {
+    if (!apiKeyInput.value) return;
+    await navigator.clipboard.writeText(apiKeyInput.value).catch(() => {});
+    copyKeyBtn.textContent = "Copied";
+    setTimeout(() => { copyKeyBtn.textContent = "Copy Key"; }, 1200);
+  });
+
+  regenKeyBtn.addEventListener("click", async () => {
+    regenKeyBtn.disabled = true;
+    const resp = await fetch("/api/api-key/regenerate", { method: "POST" });
+    if (resp.ok) {
+      const data = await resp.json();
+      apiKeyInput.value = data.api_key || "";
+      updateCurl();
+    }
+    regenKeyBtn.disabled = false;
+  });
+
+  async function loadSiemFeed() {
+    const resp = await fetch("/api/history?limit=5");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const rows = data.scans || [];
+    if (!rows.length) {
+      siemPreview.textContent = "No scan events yet. Run a scan to preview SIEM NDJSON output.";
+      return;
+    }
+    siemPreview.textContent = rows.map((r) => JSON.stringify({
+      timestamp: r.created_at,
+      event_type: "phishing_url_scan",
+      source: r.source,
+      url: r.url,
+      host: r.host,
+      ip_address: r.ip_address,
+      hosting_provider: r.hosting_provider,
+      brand: r.brand || null,
+      verdict: r.is_phishing ? "phishing" : "safe",
+      risk_level: r.risk_level,
+      probability: r.probability,
+    })).join("\n");
+  }
+
+  apiTestForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    apiTestBtn.disabled = true;
+    try {
+      const resp = await fetch("/predict", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-API-Key": apiKeyInput.value,
+        },
+        body: JSON.stringify({ url: apiTestUrl.value.trim(), enrich: true }),
+      });
+      const data = await resp.json();
+      apiTestOut.textContent = JSON.stringify(data, null, 2);
+      loadSiemFeed();
+    } catch (err) {
+      apiTestOut.textContent = err.message;
+    } finally {
+      apiTestBtn.disabled = false;
+    }
+  });
+
+  document.getElementById("refreshSiemBtn").addEventListener("click", loadSiemFeed);
+  updateCurl();
+  loadSiemFeed();
+</script>
+{% endblock %}

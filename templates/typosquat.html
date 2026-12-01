@@ -1,0 +1,231 @@
+{% extends "base.html" %}
+{% block title %}Typosquat Monitoring — Phishing Detection{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Typosquat Domain Monitoring</h1>
+    <p>Generate lookalike domain permutations and evaluate phishing risk, DNS records, and takedown status.</p>
+  </div>
+</div>
+
+<div id="typoError" class="alert" role="alert"></div>
+
+<form id="typoForm" class="panel" novalidate>
+  <div class="domain-bar">
+    <span class="domain-prefix">https://www.</span>
+    <input type="text" id="domainInput" placeholder="domain.com" autocomplete="off" spellcheck="false" required />
+    <button type="submit" id="typoBtn" class="btn btn-primary">Generate Typosquat</button>
+  </div>
+  <div class="toolbar" style="margin-top: 12px; margin-bottom: 0;">
+    <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); cursor: pointer;">
+      <input type="checkbox" id="resolveDns" checked />
+      Resolve passive DNS records (A, NS, MX)
+    </label>
+    <span class="spacer"></span>
+    <span class="note-line" style="margin: 0;">DNS queries inspect records only; no HTTP requests are sent to generated domains.</span>
+  </div>
+</form>
+
+<section id="typoResults" style="display: none;" aria-live="polite">
+  <div class="kpi-strip">
+    <div class="kpi-cell">
+      <div class="kpi-label">Generated Variants</div>
+      <div class="kpi-val" id="tyTotal">0</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="kpi-label">Phish Verdict</div>
+      <div class="kpi-val" id="tyPhish" style="color: var(--bad);">0</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="kpi-label">Suspicious</div>
+      <div class="kpi-val" id="tySuspicious" style="color: var(--warn);">0</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="kpi-label">Active DNS Records</div>
+      <div class="kpi-val" id="tyDns">0</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <span class="panel-title">Lookalike Variants for <span id="tyTargetName" class="mono"></span></span>
+      <button type="button" id="tyExportCsv" class="btn btn-secondary">Export CSV</button>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Source URL</th>
+            <th>IP Address</th>
+            <th>Name Server</th>
+            <th>URL Construction</th>
+            <th>MX Records</th>
+            <th>Risk</th>
+            <th>Live Scan Verdict</th>
+            <th>Takedown Inquiry</th>
+          </tr>
+        </thead>
+        <tbody id="typoBody"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const typoForm = document.getElementById("typoForm");
+  const domainInput = document.getElementById("domainInput");
+  const resolveDns = document.getElementById("resolveDns");
+  const typoBtn = document.getElementById("typoBtn");
+  const typoError = document.getElementById("typoError");
+  const typoResults = document.getElementById("typoResults");
+  const typoBody = document.getElementById("typoBody");
+  const tyExportCsv = document.getElementById("tyExportCsv");
+
+  let lastVariants = [];
+  let lastTarget = "";
+
+  function showErr(msg) {
+    typoError.textContent = msg;
+    typoError.classList.add("show");
+  }
+
+  function clearErr() {
+    typoError.textContent = "";
+    typoError.classList.remove("show");
+  }
+
+  function csvCell(val) {
+    let s = String(val ?? "");
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+
+  typoForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearErr();
+    const domain = domainInput.value.trim();
+    if (!domain) {
+      showErr("Enter a domain name such as amazon.com.");
+      return;
+    }
+
+    typoBtn.disabled = true;
+    typoBtn.textContent = resolveDns.checked ? "Scanning & Resolving..." : "Generating...";
+
+    try {
+      const resp = await fetch("/api/typosquat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ domain, resolve_dns: resolveDns.checked }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `Server error (${resp.status})`);
+
+      lastVariants = data.variants || [];
+      lastTarget = data.target_domain || domain;
+      document.getElementById("tyTargetName").textContent = lastTarget;
+      document.getElementById("tyTotal").textContent = data.summary.total;
+      document.getElementById("tyPhish").textContent = data.summary.phish;
+      document.getElementById("tySuspicious").textContent = data.summary.suspicious;
+      document.getElementById("tyDns").textContent = data.summary.active_dns;
+
+      typoBody.textContent = "";
+      for (const row of lastVariants) {
+        const tr = document.createElement("tr");
+
+        const tdUrl = document.createElement("td");
+        tdUrl.className = "mono";
+        tdUrl.textContent = row.source_url;
+
+        const tdIp = document.createElement("td");
+        tdIp.className = "mono";
+        tdIp.textContent = row.ip_address || "-";
+
+        const tdNs = document.createElement("td");
+        tdNs.className = "mono";
+        tdNs.textContent = row.name_server || "-";
+
+        const tdCon = document.createElement("td");
+        tdCon.textContent = row.construction;
+
+        const tdMx = document.createElement("td");
+        tdMx.className = "mono";
+        tdMx.textContent = row.mx_records ? "True" : "False";
+
+        const tdRisk = document.createElement("td");
+        const circle = document.createElement("span");
+        circle.className = `risk-circle r${row.risk_score}`;
+        circle.textContent = String(row.risk_score);
+        tdRisk.appendChild(circle);
+
+        const tdVerdict = document.createElement("td");
+        const vTag = document.createElement("span");
+        const cls = row.verdict === "Low Risk" ? "LowRisk" : row.verdict;
+        vTag.className = `tag tag-${cls}`;
+        vTag.textContent = row.verdict;
+        tdVerdict.appendChild(vTag);
+
+        const tdTake = document.createElement("td");
+        if (row.verdict === "Phish" && row.scan_id) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn btn-secondary";
+          btn.style.padding = "3px 10px";
+          btn.style.fontSize = "12px";
+          btn.textContent = row.takedown_status === "-" ? "Report" : row.takedown_status;
+          btn.addEventListener("click", async () => {
+            const r = await fetch(`/api/takedown/${row.scan_id}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ status: "Contacted" }),
+            });
+            if (r.ok) {
+              row.takedown_status = "Contacted";
+              btn.textContent = "Contacted";
+              btn.disabled = true;
+            }
+          });
+          tdTake.appendChild(btn);
+        } else {
+          tdTake.textContent = "---";
+        }
+
+        tr.append(tdUrl, tdIp, tdNs, tdCon, tdMx, tdRisk, tdVerdict, tdTake);
+        typoBody.appendChild(tr);
+      }
+
+      typoResults.style.display = "block";
+    } catch (err) {
+      showErr(err.message);
+    } finally {
+      typoBtn.disabled = false;
+      typoBtn.textContent = "Generate Typosquat";
+    }
+  });
+
+  tyExportCsv.addEventListener("click", () => {
+    if (!lastVariants.length) return;
+    const header = ["source_url", "ip_address", "name_server", "construction", "mx_records", "risk_score", "verdict", "takedown_status", "probability"].join(",");
+    const lines = lastVariants.map((r) => [
+      csvCell(r.source_url),
+      csvCell(r.ip_address),
+      csvCell(r.name_server),
+      csvCell(r.construction),
+      csvCell(r.mx_records),
+      csvCell(r.risk_score),
+      csvCell(r.verdict),
+      csvCell(r.takedown_status),
+      csvCell(r.probability),
+    ].join(","));
+    const blob = new Blob([[header, ...lines].join("\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `typosquats_${lastTarget}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+</script>
+{% endblock %}

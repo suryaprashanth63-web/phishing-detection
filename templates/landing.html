@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phishing Detection — Real-Time URL, Email &amp; Typosquat Scanner</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #ffffff;
+      color: #0f172a;
+      line-height: 1.5;
+    }
+    a { text-decoration: none; color: inherit; }
+
+    .notice-bar {
+      background: #2563eb;
+      color: #ffffff;
+      text-align: center;
+      font-size: 13px;
+      padding: 8px 16px;
+    }
+
+    .header {
+      border-bottom: 1px solid #e2e8f0;
+      background: #ffffff;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+
+    .header-inner {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 0 24px;
+      height: 70px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 16px;
+      letter-spacing: 0.01em;
+      color: #0f172a;
+    }
+
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 7px;
+      background: #2563eb;
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      font-size: 14px;
+      font-weight: 600;
+      color: #1e293b;
+    }
+
+    .dropdown {
+      position: relative;
+      cursor: pointer;
+    }
+
+    .dropdown-menu {
+      display: none;
+      position: absolute;
+      top: 100%;
+      left: 0;
+      min-width: 260px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+      padding: 10px;
+      margin-top: 8px;
+      z-index: 40;
+    }
+
+    .dropdown:hover .dropdown-menu,
+    .dropdown:focus-within .dropdown-menu {
+      display: block;
+    }
+
+    .dropdown-item {
+      display: block;
+      padding: 9px 12px;
+      border-radius: 7px;
+      font-size: 13.5px;
+      font-weight: 500;
+      color: #1e293b;
+    }
+
+    .dropdown-item:hover {
+      background: #f1f5f9;
+      color: #2563eb;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn-outline {
+      padding: 8px 20px;
+      border-radius: 999px;
+      border: 1px solid #93c5fd;
+      color: #2563eb;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .btn-outline:hover { background: #eff6ff; }
+
+    .btn-solid {
+      padding: 9px 22px;
+      border-radius: 999px;
+      background: #2563eb;
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .btn-solid:hover { background: #1d4ed8; }
+
+    .hero {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 64px 24px 44px;
+      text-align: center;
+    }
+
+    .hero h1 {
+      font-size: 38px;
+      line-height: 1.2;
+      font-weight: 800;
+      color: #0f172a;
+      letter-spacing: -0.02em;
+    }
+
+    .hero-sub {
+      margin-top: 14px;
+      font-size: 17px;
+      color: #475569;
+    }
+
+    .feature-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-bottom: 1px solid #e2e8f0;
+      margin-top: 46px;
+    }
+
+    .feature-tab {
+      background: transparent;
+      border: none;
+      border-bottom: 3px solid transparent;
+      padding: 16px 12px;
+      font-size: 15px;
+      font-weight: 600;
+      color: #475569;
+      cursor: pointer;
+      position: relative;
+    }
+
+    .feature-tab.active {
+      color: #2563eb;
+      border-bottom-color: #2563eb;
+    }
+
+    .new-badge {
+      position: absolute;
+      top: -6px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #d1fae5;
+      color: #065f46;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 1px 8px;
+      border-radius: 6px;
+    }
+
+    .tab-cta-row {
+      margin-top: 32px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+
+    .tab-desc {
+      font-size: 18px;
+      font-weight: 600;
+      color: #0f172a;
+    }
+
+    .btn-rect {
+      padding: 12px 26px;
+      border-radius: 6px;
+      background: #2563eb;
+      color: #ffffff;
+      font-size: 15px;
+      font-weight: 600;
+      border: none;
+      cursor: pointer;
+    }
+
+    .btn-rect:hover { background: #1d4ed8; }
+
+    .quick-demo {
+      max-width: 780px;
+      margin: 44px auto 72px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 24px;
+      text-align: left;
+    }
+
+    .quick-demo h2 {
+      font-size: 16px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+
+    .quick-demo p {
+      font-size: 13.5px;
+      color: #64748b;
+      margin-bottom: 14px;
+    }
+
+    .demo-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .demo-row input {
+      flex: 1 1 320px;
+      padding: 11px 14px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13.5px;
+      background: #ffffff;
+    }
+
+    .demo-result {
+      display: none;
+      margin-top: 14px;
+      padding: 14px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+    }
+
+    @media (max-width: 760px) {
+      .nav-links { display: none; }
+      .feature-tabs { grid-template-columns: repeat(2, 1fr); }
+      .hero h1 { font-size: 28px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="notice-bar">
+    Local Threat Intelligence Workbench — URL Scanner, .eml Email Analyzer, Typosquat Monitor &amp; Live DNS/TLS/WHOIS
+  </div>
+
+  <header class="header">
+    <div class="header-inner">
+      <a href="/" class="brand">
+        <span class="brand-mark">PD</span>
+        <span>PHISHING DETECTION</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Product navigation">
+        <div class="dropdown" tabindex="0">
+          <span>Products ▾</span>
+          <div class="dropdown-menu">
+            <a href="/login?next=/email" class="dropdown-item">Email Scanner (.eml &amp; text)</a>
+            <a href="/login?next=/typosquat" class="dropdown-item">Typosquat Checker</a>
+            <a href="/login?next=/live-scan" class="dropdown-item">URL Scanner &amp; Live DNS/TLS</a>
+            <a href="/login?next=/integrations" class="dropdown-item">REST API &amp; SIEM Feeds</a>
+          </div>
+        </div>
+        <div class="dropdown" tabindex="0">
+          <span>Solutions ▾</span>
+          <div class="dropdown-menu">
+            <a href="/login?next=/typosquat" class="dropdown-item">Fake URL Monitoring</a>
+            <a href="/login?next=/live-scan" class="dropdown-item">Phishing Analysis</a>
+            <a href="/login?next=/all-scans" class="dropdown-item">Threat Hunting &amp; Audit Log</a>
+          </div>
+        </div>
+        <a href="#quickCheck">Try Live Check</a>
+      </nav>
+
+      <div class="header-actions">
+        <a href="/login" class="btn-outline">Login</a>
+        <a href="/register" class="btn-solid">Start Free</a>
+      </div>
+    </div>
+  </header>
+
+  <section class="hero">
+    <h1>Phishing Detection Monitors and Detects Phishing and Scam Sites</h1>
+    <p class="hero-sub">Scan suspicious URLs with live DNS/TLS/WHOIS checks, analyze .eml emails, and monitor typosquat variants of any domain.</p>
+
+    <div class="feature-tabs" role="tablist">
+      <button type="button" class="feature-tab active" data-title="Scan your emails for phishing links and header spoofing." data-href="/login?next=/email">
+        <span class="new-badge">New</span>
+        Email Scanner
+      </button>
+      <button type="button" class="feature-tab" data-title="Analyze single or bulk URLs with ML + live DNS, TLS &amp; WHOIS." data-href="/login?next=/live-scan">
+        URL Scanner
+      </button>
+      <button type="button" class="feature-tab" data-title="Generate and monitor typosquatted lookalike domains in real time." data-href="/login?next=/typosquat">
+        Typosquat Monitoring
+      </button>
+      <button type="button" class="feature-tab" data-title="Track flagged domains and record takedown inquiry status." data-href="/login?next=/all-scans">
+        Takedown
+      </button>
+    </div>
+
+    <div class="tab-cta-row">
+      <span id="tabDesc" class="tab-desc">Scan your emails for phishing links and header spoofing.</span>
+      <a id="tabAction" href="/login?next=/email" class="btn-rect">Get Started →</a>
+    </div>
+
+    <div id="quickCheck" class="quick-demo">
+      <h2>Instant Public URL Check</h2>
+      <p>Paste any URL to run an immediate ML + live DNS/TLS/WHOIS scan, or <a href="/login" style="color:#2563eb;font-weight:600;">log in</a> for the full analyst dashboard.</p>
+      <form id="demoForm" class="demo-row">
+        <input type="text" id="demoUrl" placeholder="https://paypa1.com/signin" required />
+        <button type="submit" id="demoBtn" class="btn-rect">Scan URL</button>
+      </form>
+      <div id="demoResult" class="demo-result"></div>
+    </div>
+  </section>
+
+  <script>
+    const tabs = document.querySelectorAll(".feature-tab");
+    const tabDesc = document.getElementById("tabDesc");
+    const tabAction = document.getElementById("tabAction");
+
+    tabs.forEach((t) => {
+      t.addEventListener("click", () => {
+        tabs.forEach((b) => b.classList.remove("active"));
+        t.classList.add("active");
+        tabDesc.textContent = t.getAttribute("data-title") || "";
+        tabAction.href = t.getAttribute("data-href") || "/login";
+      });
+    });
+
+    const demoForm = document.getElementById("demoForm");
+    const demoUrl = document.getElementById("demoUrl");
+    const demoBtn = document.getElementById("demoBtn");
+    const demoResult = document.getElementById("demoResult");
+
+    demoForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const url = demoUrl.value.trim();
+      if (!url) return;
+      demoBtn.disabled = true;
+      demoBtn.textContent = "Scanning...";
+      demoResult.style.display = "none";
+
+      try {
+        const resp = await fetch("/predict", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, enrich: true }),
+        });
+        const data = await resp.json();
+        demoResult.textContent = "";
+        if (!resp.ok) {
+          demoResult.textContent = data.error || "Invalid URL.";
+        } else {
+          const pct = Math.round(data.probability * 1000) / 10;
+          const head = document.createElement("div");
+          head.style.fontWeight = "700";
+          head.style.fontSize = "15px";
+          head.style.color = data.is_phishing ? "#dc2626" : "#16a34a";
+          head.textContent = `${data.is_phishing ? "Phishing" : "Safe"} (${pct}% · ${data.risk_level})`;
+
+          const meta = document.createElement("div");
+          meta.style.fontSize = "12.5px";
+          meta.style.color = "#475569";
+          meta.style.marginTop = "4px";
+          meta.textContent = `Host: ${data.parsed?.host || "-"} | IP: ${data.intel?.ip_address || "-"} | Hosting: ${data.intel?.hosting_provider || "-"} | TLS: ${data.intel?.tls_issuer || "-"}`;
+
+          demoResult.append(head, meta);
+        }
+        demoResult.style.display = "block";
+      } catch (err) {
+        demoResult.textContent = err.message;
+        demoResult.style.display = "block";
+      } finally {
+        demoBtn.disabled = false;
+        demoBtn.textContent = "Scan URL";
+      }
+    });
+  </script>
+</body>
+</html>
