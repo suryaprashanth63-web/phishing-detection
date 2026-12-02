@@ -51,9 +51,12 @@ def normalize_mongodb_uri(raw_uri: str | None) -> str | None:
     cleaned = raw_uri.strip()
     if not cleaned:
         return None
-    if cleaned.startswith(("mongodb://", "mongodb+srv://")):
-        return cleaned
-    return None
+    if not cleaned.startswith(("mongodb://", "mongodb+srv://")):
+        return None
+    if ".mongodb.net" in cleaned and "authSource=" not in cleaned:
+        sep = "&" if "?" in cleaned else "?"
+        cleaned = f"{cleaned}{sep}authSource=admin"
+    return cleaned
 
 
 def is_mongo_uri(mongodb_uri: str | None) -> bool:

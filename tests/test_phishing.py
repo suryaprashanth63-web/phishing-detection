@@ -174,6 +174,7 @@ class FeatureAndModuleTests(unittest.TestCase):
         self.assertFalse(is_mongo_uri("https://example.com"))
         uri = "mongodb+srv://user:pass@cluster0.abcd.mongodb.net/?retryWrites=true&w=majority"
         self.assertTrue(is_mongo_uri(uri))
+        self.assertIn("authSource=admin", normalize_mongodb_uri(uri) or "")
         self.assertEqual(active_backend_name(None, uri), "mongodb")
         self.assertEqual(active_backend_name("postgres://u:p@h:5432/db", None), "postgres")
         self.assertEqual(active_backend_name(None, None), "sqlite")
