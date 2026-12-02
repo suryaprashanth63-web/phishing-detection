@@ -21,17 +21,22 @@
     </div>
 
     <div class="topbar-right">
-      <span class="status-dot"></span>
-      <span>Live Engine · {{ "{:,}".format(nav_meta.dataset_rows) }} URLs</span>
+      <span class="engine-status">
+        <span class="status-dot"></span>
+        <span>Live Engine · {{ "{:,}".format(nav_meta.dataset_rows) }} URLs</span>
+      </span>
       {% if current_user %}
       <span class="user-badge" title="{{ current_user.email }}">{{ current_user.initials }}</span>
       <a href="/logout" class="logout-link">Sign out</a>
       {% endif %}
+      <button type="button" id="mobileMenuBtn" class="mobile-menu-btn" aria-expanded="false" aria-controls="sidebarNav">
+        ☰ Menu
+      </button>
     </div>
   </header>
 
   <div class="shell">
-    <aside class="sidebar" aria-label="Section navigation">
+    <aside id="sidebarNav" class="sidebar" aria-label="Section navigation">
       {% if current_user %}
       <div class="sidebar-user">
         <div class="sidebar-username">{{ current_user.full_name }}</div>
@@ -39,37 +44,55 @@
       </div>
       {% endif %}
 
-      {% if active_section == 'email' %}
-      <div>
-        <div class="sidebar-group-title">Email Scanner</div>
-        <nav class="sidebar-nav">
-          <a href="/email" class="{% if active_path == '/email' %}active{% endif %}">Live Scan</a>
-          <a href="/email-history" class="{% if active_path == '/email-history' %}active{% endif %}">All Email Analysis</a>
-        </nav>
-      </div>
-      {% elif active_section == 'integrations' %}
-      <div>
-        <div class="sidebar-group-title">Integrations</div>
-        <nav class="sidebar-nav">
-          <a href="/integrations" class="{% if active_path == '/integrations' %}active{% endif %}">Connectors &amp; API</a>
-        </nav>
-      </div>
-      {% else %}
-      <div>
-        <div class="sidebar-group-title">Domain Monitoring</div>
-        <nav class="sidebar-nav">
-          <a href="/typosquat" class="{% if active_path == '/typosquat' %}active{% endif %}">Typosquat</a>
-        </nav>
-      </div>
-      <div>
-        <div class="sidebar-group-title">URL Scanner</div>
+      <div class="mobile-only-nav">
+        <div class="sidebar-group-title">All Sections</div>
         <nav class="sidebar-nav">
           <a href="/dashboard" class="{% if active_path in ('/dashboard', '/analytics') %}active{% endif %}">Dashboard</a>
+          <a href="/typosquat" class="{% if active_path == '/typosquat' %}active{% endif %}">Typosquat</a>
           <a href="/live-scan" class="{% if active_path in ('/live-scan', '/bulk') %}active{% endif %}">Live Scan</a>
           <a href="/all-scans" class="{% if active_path in ('/all-scans', '/history') %}active{% endif %}">All Scans</a>
+          <a href="/email" class="{% if active_path == '/email' %}active{% endif %}">Email Scanner</a>
+          <a href="/email-history" class="{% if active_path == '/email-history' %}active{% endif %}">All Email Analysis</a>
+          <a href="/integrations" class="{% if active_path == '/integrations' %}active{% endif %}">Integrations &amp; API</a>
+          {% if current_user %}
+          <a href="/logout">Sign out</a>
+          {% endif %}
         </nav>
       </div>
-      {% endif %}
+
+      <div class="desktop-only-nav">
+        {% if active_section == 'email' %}
+        <div>
+          <div class="sidebar-group-title">Email Scanner</div>
+          <nav class="sidebar-nav">
+            <a href="/email" class="{% if active_path == '/email' %}active{% endif %}">Live Scan</a>
+            <a href="/email-history" class="{% if active_path == '/email-history' %}active{% endif %}">All Email Analysis</a>
+          </nav>
+        </div>
+        {% elif active_section == 'integrations' %}
+        <div>
+          <div class="sidebar-group-title">Integrations</div>
+          <nav class="sidebar-nav">
+            <a href="/integrations" class="{% if active_path == '/integrations' %}active{% endif %}">Connectors &amp; API</a>
+          </nav>
+        </div>
+        {% else %}
+        <div>
+          <div class="sidebar-group-title">Domain Monitoring</div>
+          <nav class="sidebar-nav">
+            <a href="/typosquat" class="{% if active_path == '/typosquat' %}active{% endif %}">Typosquat</a>
+          </nav>
+        </div>
+        <div>
+          <div class="sidebar-group-title">URL Scanner</div>
+          <nav class="sidebar-nav">
+            <a href="/dashboard" class="{% if active_path in ('/dashboard', '/analytics') %}active{% endif %}">Dashboard</a>
+            <a href="/live-scan" class="{% if active_path in ('/live-scan', '/bulk') %}active{% endif %}">Live Scan</a>
+            <a href="/all-scans" class="{% if active_path in ('/all-scans', '/history') %}active{% endif %}">All Scans</a>
+          </nav>
+        </div>
+        {% endif %}
+      </div>
 
       <div class="sidebar-footer">
         <div>Threshold: <span class="mono">{{ nav_meta.threshold }}</span></div>
@@ -84,6 +107,16 @@
     </main>
   </div>
 
+  <script>
+    const mobileMenuBtn = document.getElementById("mobileMenuBtn");
+    const sidebarNav = document.getElementById("sidebarNav");
+    if (mobileMenuBtn && sidebarNav) {
+      mobileMenuBtn.addEventListener("click", () => {
+        const isOpen = sidebarNav.classList.toggle("mobile-open");
+        mobileMenuBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+      });
+    }
+  </script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

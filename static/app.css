@@ -221,29 +221,112 @@ a:hover {
   margin: 0 auto;
 }
 
+.mobile-menu-btn {
+  display: none;
+  background: var(--surface-hover);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 6px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mobile-only-nav {
+  display: none;
+}
+
+.desktop-only-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.engine-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
 @media (max-width: 860px) {
+  .topbar {
+    padding: 0 14px;
+    gap: 10px;
+  }
+  .top-nav,
+  .engine-status,
+  .logout-link {
+    display: none;
+  }
+  .mobile-menu-btn {
+    display: inline-flex;
+    align-items: center;
+  }
   .shell {
     flex-direction: column;
   }
   .sidebar {
+    display: none;
     width: 100%;
     border-right: none;
     border-bottom: 1px solid var(--border);
-    padding: 10px 14px;
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: 10px;
+    padding: 12px 14px;
+    gap: 12px;
   }
-  .sidebar-footer,
-  .topbar-right {
+  .sidebar.mobile-open {
+    display: flex;
+  }
+  .desktop-only-nav,
+  .sidebar-footer {
     display: none;
   }
-  .sidebar-nav {
-    flex-direction: row;
-    flex-wrap: wrap;
+  .mobile-only-nav {
+    display: block;
   }
   .workspace {
-    padding: 18px 16px 32px;
+    padding: 16px 12px 28px;
+  }
+}
+
+@media (max-width: 600px) {
+  .domain-bar {
+    flex-direction: column;
+    max-width: 100%;
+  }
+  .domain-prefix {
+    border-right: 1px solid var(--border);
+    border-bottom: none;
+    border-radius: 5px 5px 0 0;
+    padding: 7px 12px;
+  }
+  .domain-bar input[type="text"] {
+    border-radius: 0;
+  }
+  .domain-bar button {
+    border-radius: 0 0 5px 5px;
+    width: 100%;
+  }
+  .input-group .btn,
+  .input-group input[type="text"],
+  .input-group input[type="url"] {
+    width: 100%;
+    flex: 1 1 100%;
+  }
+  input[type="text"],
+  input[type="url"],
+  textarea,
+  select {
+    font-size: 16px;
+  }
+  .kpi-strip {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .kpi-val {
+    font-size: 22px;
+  }
+  .panel {
+    padding: 14px;
   }
 }
 

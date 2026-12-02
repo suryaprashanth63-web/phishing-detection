@@ -1,6 +1,8 @@
-# Phishing Link Checker
+# Phishing Detection
 
-A Python web app that uses machine learning to estimate whether a web address (URL) looks like a phishing site. You paste a link into the page and get a verdict ("Likely phishing" or "Looks safe") with a probability.
+**Live Website:** https://phishing-detection-32yi.onrender.com/
+
+A Python web app that uses machine learning, cybersecurity lexical analysis, and passive DNS/TLS/WHOIS checks to estimate whether a web address (URL), domain permutation, or `.eml` email contains phishing threats. You paste a link or upload an email and get a verdict ("Likely phishing" or "Looks safe") with a probability and detected indicators.
 
 The model only reads the text of the URL. It does not open the website.
 
