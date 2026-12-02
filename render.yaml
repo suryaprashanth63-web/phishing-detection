@@ -13,3 +13,5 @@ services:
         value: "0"
       - key: FLASK_SECRET_KEY
         generateValue: true
+      - key: DATABASE_URL
+        sync: false

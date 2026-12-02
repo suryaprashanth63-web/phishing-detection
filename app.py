@@ -44,6 +44,8 @@ from storage import (
     get_user_by_api_key,
     get_user_by_id,
     init_db,
+    is_db_ready,
+    is_postgres_url,
     list_scans,
     record_scan,
     record_scans_batch,
@@ -126,6 +128,7 @@ def create_app(
     db_path: Path = DEFAULT_DB_PATH,
     threshold: float = THRESHOLD,
     require_auth: bool = True,
+    database_url: str | None = None,
 ) -> Flask:
     """Create and configure the hardened Flask application."""
     if not 0.0 < threshold < 1.0:
@@ -136,6 +139,10 @@ def create_app(
             f"Model file not found at '{model_path}'. Run 'python train.py' first."
         )
 
+    active_db_url = database_url if database_url is not None else (
+        os.environ.get("DATABASE_URL") if db_path == DEFAULT_DB_PATH else None
+    )
+
     model = joblib.load(model_path)
     model_meta: dict[str, Any] = {}
     if meta_path.exists():
@@ -144,7 +151,7 @@ def create_app(
         except (OSError, json.JSONDecodeError):
             model_meta = {}
 
-    init_db(db_path)
+    init_db(db_path, database_url=active_db_url)
 
     flask_app = Flask(
         __name__,
@@ -162,13 +169,13 @@ def create_app(
         g.current_user = None
         uid = session.get("user_id")
         if isinstance(uid, int):
-            g.current_user = get_user_by_id(db_path, uid)
+            g.current_user = get_user_by_id(db_path, uid, database_url=active_db_url)
             if g.current_user is None:
                 session.clear()
         if g.current_user is None:
             api_key = request.headers.get("X-API-Key", "")
             if api_key:
-                g.current_user = get_user_by_api_key(db_path, api_key)
+                g.current_user = get_user_by_api_key(db_path, api_key, database_url=active_db_url)
 
     def login_required(view: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(view)
@@ -267,6 +274,7 @@ def create_app(
             is_phishing=scored["is_phishing"],
             risk_level=scored["risk_level"],
             indicators=scored["indicators"],
+            database_url=active_db_url,
         )
 
     def _to_db_row(source: str, scored: dict[str, Any]) -> dict[str, Any]:
@@ -347,7 +355,7 @@ def create_app(
         if request.method == "POST":
             email = request.form.get("email", "")
             password = request.form.get("password", "")
-            user = authenticate_user(db_path, email=email, password=password)
+            user = authenticate_user(db_path, email=email, password=password, database_url=active_db_url)
             if user is None:
                 error = "Invalid email or password."
             else:
@@ -369,7 +377,13 @@ def create_app(
             full_name = request.form.get("full_name", "")
             email = request.form.get("email", "")
             password = request.form.get("password", "")
-            user, err = create_user(db_path, full_name=full_name, email=email, password=password)
+            user, err = create_user(
+                db_path,
+                full_name=full_name,
+                email=email,
+                password=password,
+                database_url=active_db_url,
+            )
             if err or user is None:
                 error = err or "Unable to create account."
             else:
@@ -432,7 +446,8 @@ def create_app(
                 {
                     "status": "ok",
                     "model_loaded": True,
-                    "db_ready": db_path.exists(),
+                    "db_backend": "postgres" if is_postgres_url(active_db_url) else "sqlite",
+                    "db_ready": is_db_ready(db_path, database_url=active_db_url),
                     "threshold": threshold,
                     "model_meta": {
                         "trained_at_utc": model_meta.get("trained_at_utc"),
@@ -524,7 +539,7 @@ def create_app(
                 safe_count += 1
             db_rows.append(_to_db_row(source_name, scored))
 
-        record_scans_batch(db_path, db_rows)
+        record_scans_batch(db_path, db_rows, database_url=active_db_url)
         logger.info(
             "bulk_scan source=%s total=%d phishing=%d safe=%d invalid=%d enrich=%s",
             source_name,
@@ -646,7 +661,7 @@ def create_app(
     def api_takedown(scan_id: int) -> tuple[Response, int]:
         payload = request.get_json(silent=True) or {}
         status = str(payload.get("status", "Contacted"))
-        if not update_takedown_status(db_path, scan_id, status):
+        if not update_takedown_status(db_path, scan_id, status, database_url=active_db_url):
             return jsonify({"error": "Invalid status or scan record not found."}), 400
         return jsonify({"scan_id": scan_id, "takedown_status": status}), 200
 
@@ -717,7 +732,7 @@ def create_app(
                 safe_count += 1
             db_rows.append(_to_db_row("email", scored))
 
-        record_scans_batch(db_path, db_rows)
+        record_scans_batch(db_path, db_rows, database_url=active_db_url)
         logger.info(
             "email_scan urls=%d phishing=%d safe=%d",
             len(results),
@@ -763,13 +778,14 @@ def create_app(
             source=source,
             days=days,
             limit=limit,
+            database_url=active_db_url,
         )
         return jsonify({"count": len(rows), "scans": rows}), 200
 
     @flask_app.get("/api/history/<int:scan_id>")
     @login_required
     def api_history_item(scan_id: int) -> tuple[Response, int]:
-        row = get_scan(db_path, scan_id)
+        row = get_scan(db_path, scan_id, database_url=active_db_url)
         if row is None:
             return jsonify({"error": "Scan record not found."}), 404
         return jsonify(row), 200
@@ -794,6 +810,7 @@ def create_app(
             source=source,
             days=days,
             limit=500,
+            database_url=active_db_url,
         )
 
         buf = io.StringIO()
@@ -832,7 +849,7 @@ def create_app(
     @flask_app.post("/api/history/clear")
     @login_required
     def api_history_clear() -> tuple[Response, int]:
-        deleted = clear_scans(db_path, user_id=_current_user_id())
+        deleted = clear_scans(db_path, user_id=_current_user_id(), database_url=active_db_url)
         logger.info("history_cleared deleted=%d", deleted)
         return jsonify({"deleted": deleted}), 200
 
@@ -843,7 +860,12 @@ def create_app(
             days = int(request.args.get("days", "0")) or None
         except ValueError:
             days = None
-        telemetry = get_telemetry_summary(db_path, user_id=_current_user_id(), days=days)
+        telemetry = get_telemetry_summary(
+            db_path,
+            user_id=_current_user_id(),
+            days=days,
+            database_url=active_db_url,
+        )
         return jsonify({"telemetry": telemetry, "model_meta": model_meta, "threshold": threshold}), 200
 
     @flask_app.post("/api/api-key/regenerate")
@@ -851,7 +873,7 @@ def create_app(
     def api_regenerate_key() -> tuple[Response, int]:
         if g.current_user is None:
             return jsonify({"error": "Authentication required."}), 401
-        new_key = regenerate_api_key(db_path, g.current_user["id"])
+        new_key = regenerate_api_key(db_path, g.current_user["id"], database_url=active_db_url)
         return jsonify({"api_key": new_key}), 200
 
     @flask_app.errorhandler(400)

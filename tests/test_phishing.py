@@ -17,6 +17,7 @@ from features import (
     validate_and_normalize_url,
 )
 from intel import infer_hosting_provider, is_public_ip
+from storage import _adapt_sql, is_postgres_url, normalize_database_url
 from typosquat import generate_typosquats, normalize_target_domain
 
 
@@ -149,6 +150,17 @@ class FeatureAndModuleTests(unittest.TestCase):
         self.assertTrue(any("Reply-To" in t for t in titles))
         self.assertTrue(any("SPF" in t for t in titles))
 
+    def test_database_url_normalization(self) -> None:
+        self.assertIsNone(normalize_database_url(""))
+        self.assertFalse(is_postgres_url(None))
+        norm = normalize_database_url("postgres://user:pass@aws-0-ap-south-1.pooler.supabase.com:5432/postgres")
+        self.assertEqual(
+            norm,
+            "postgresql://user:pass@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require",
+        )
+        self.assertTrue(is_postgres_url(norm))
+        self.assertEqual(_adapt_sql("SELECT * FROM users WHERE id = ?", True), "SELECT * FROM users WHERE id = %s")
+
 
 class FlaskAppTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -217,6 +229,7 @@ class FlaskAppTests(unittest.TestCase):
         data = resp.get_json()
         self.assertEqual(data["status"], "ok")
         self.assertTrue(data["model_loaded"])
+        self.assertEqual(data["db_backend"], "sqlite")
         self.assertTrue(data["db_ready"])
 
     def test_predict_real_world_benign_and_phishing_urls(self) -> None:
