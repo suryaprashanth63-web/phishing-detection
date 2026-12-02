@@ -36,6 +36,7 @@ from features import (
 from intel import enrich_domain_live
 from storage import (
     DEFAULT_DB_PATH,
+    active_backend_name,
     authenticate_user,
     clear_scans,
     create_user,
@@ -45,7 +46,6 @@ from storage import (
     get_user_by_id,
     init_db,
     is_db_ready,
-    is_postgres_url,
     list_scans,
     record_scan,
     record_scans_batch,
@@ -129,6 +129,7 @@ def create_app(
     threshold: float = THRESHOLD,
     require_auth: bool = True,
     database_url: str | None = None,
+    mongodb_uri: str | None = None,
 ) -> Flask:
     """Create and configure the hardened Flask application."""
     if not 0.0 < threshold < 1.0:
@@ -142,6 +143,13 @@ def create_app(
     active_db_url = database_url if database_url is not None else (
         os.environ.get("DATABASE_URL") if db_path == DEFAULT_DB_PATH else None
     )
+    active_mongo_uri = mongodb_uri if mongodb_uri is not None else (
+        os.environ.get("MONGODB_URI") if db_path == DEFAULT_DB_PATH else None
+    )
+    db_cfg: dict[str, Any] = {
+        "database_url": active_db_url,
+        "mongodb_uri": active_mongo_uri,
+    }
 
     model = joblib.load(model_path)
     model_meta: dict[str, Any] = {}
@@ -151,7 +159,7 @@ def create_app(
         except (OSError, json.JSONDecodeError):
             model_meta = {}
 
-    init_db(db_path, database_url=active_db_url)
+    init_db(db_path, **db_cfg)
 
     flask_app = Flask(
         __name__,
@@ -169,13 +177,13 @@ def create_app(
         g.current_user = None
         uid = session.get("user_id")
         if isinstance(uid, int):
-            g.current_user = get_user_by_id(db_path, uid, database_url=active_db_url)
+            g.current_user = get_user_by_id(db_path, uid, **db_cfg)
             if g.current_user is None:
                 session.clear()
         if g.current_user is None:
             api_key = request.headers.get("X-API-Key", "")
             if api_key:
-                g.current_user = get_user_by_api_key(db_path, api_key, database_url=active_db_url)
+                g.current_user = get_user_by_api_key(db_path, api_key, **db_cfg)
 
     def login_required(view: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(view)
@@ -274,7 +282,7 @@ def create_app(
             is_phishing=scored["is_phishing"],
             risk_level=scored["risk_level"],
             indicators=scored["indicators"],
-            database_url=active_db_url,
+            **db_cfg,
         )
 
     def _to_db_row(source: str, scored: dict[str, Any]) -> dict[str, Any]:
@@ -355,7 +363,7 @@ def create_app(
         if request.method == "POST":
             email = request.form.get("email", "")
             password = request.form.get("password", "")
-            user = authenticate_user(db_path, email=email, password=password, database_url=active_db_url)
+            user = authenticate_user(db_path, email=email, password=password, **db_cfg)
             if user is None:
                 error = "Invalid email or password."
             else:
@@ -382,7 +390,7 @@ def create_app(
                 full_name=full_name,
                 email=email,
                 password=password,
-                database_url=active_db_url,
+                **db_cfg,
             )
             if err or user is None:
                 error = err or "Unable to create account."
@@ -446,8 +454,8 @@ def create_app(
                 {
                     "status": "ok",
                     "model_loaded": True,
-                    "db_backend": "postgres" if is_postgres_url(active_db_url) else "sqlite",
-                    "db_ready": is_db_ready(db_path, database_url=active_db_url),
+                    "db_backend": active_backend_name(active_db_url, active_mongo_uri),
+                    "db_ready": is_db_ready(db_path, **db_cfg),
                     "threshold": threshold,
                     "model_meta": {
                         "trained_at_utc": model_meta.get("trained_at_utc"),
@@ -539,7 +547,7 @@ def create_app(
                 safe_count += 1
             db_rows.append(_to_db_row(source_name, scored))
 
-        record_scans_batch(db_path, db_rows, database_url=active_db_url)
+        record_scans_batch(db_path, db_rows, **db_cfg)
         logger.info(
             "bulk_scan source=%s total=%d phishing=%d safe=%d invalid=%d enrich=%s",
             source_name,
@@ -661,7 +669,7 @@ def create_app(
     def api_takedown(scan_id: int) -> tuple[Response, int]:
         payload = request.get_json(silent=True) or {}
         status = str(payload.get("status", "Contacted"))
-        if not update_takedown_status(db_path, scan_id, status, database_url=active_db_url):
+        if not update_takedown_status(db_path, scan_id, status, **db_cfg):
             return jsonify({"error": "Invalid status or scan record not found."}), 400
         return jsonify({"scan_id": scan_id, "takedown_status": status}), 200
 
@@ -732,7 +740,7 @@ def create_app(
                 safe_count += 1
             db_rows.append(_to_db_row("email", scored))
 
-        record_scans_batch(db_path, db_rows, database_url=active_db_url)
+        record_scans_batch(db_path, db_rows, **db_cfg)
         logger.info(
             "email_scan urls=%d phishing=%d safe=%d",
             len(results),
@@ -778,14 +786,14 @@ def create_app(
             source=source,
             days=days,
             limit=limit,
-            database_url=active_db_url,
+            **db_cfg,
         )
         return jsonify({"count": len(rows), "scans": rows}), 200
 
     @flask_app.get("/api/history/<int:scan_id>")
     @login_required
     def api_history_item(scan_id: int) -> tuple[Response, int]:
-        row = get_scan(db_path, scan_id, database_url=active_db_url)
+        row = get_scan(db_path, scan_id, **db_cfg)
         if row is None:
             return jsonify({"error": "Scan record not found."}), 404
         return jsonify(row), 200
@@ -810,7 +818,7 @@ def create_app(
             source=source,
             days=days,
             limit=500,
-            database_url=active_db_url,
+            **db_cfg,
         )
 
         buf = io.StringIO()
@@ -849,7 +857,7 @@ def create_app(
     @flask_app.post("/api/history/clear")
     @login_required
     def api_history_clear() -> tuple[Response, int]:
-        deleted = clear_scans(db_path, user_id=_current_user_id(), database_url=active_db_url)
+        deleted = clear_scans(db_path, user_id=_current_user_id(), **db_cfg)
         logger.info("history_cleared deleted=%d", deleted)
         return jsonify({"deleted": deleted}), 200
 
@@ -864,7 +872,7 @@ def create_app(
             db_path,
             user_id=_current_user_id(),
             days=days,
-            database_url=active_db_url,
+            **db_cfg,
         )
         return jsonify({"telemetry": telemetry, "model_meta": model_meta, "threshold": threshold}), 200
 
@@ -873,7 +881,7 @@ def create_app(
     def api_regenerate_key() -> tuple[Response, int]:
         if g.current_user is None:
             return jsonify({"error": "Authentication required."}), 401
-        new_key = regenerate_api_key(db_path, g.current_user["id"], database_url=active_db_url)
+        new_key = regenerate_api_key(db_path, g.current_user["id"], **db_cfg)
         return jsonify({"api_key": new_key}), 200
 
     @flask_app.errorhandler(400)

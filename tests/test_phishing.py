@@ -17,7 +17,15 @@ from features import (
     validate_and_normalize_url,
 )
 from intel import infer_hosting_provider, is_public_ip
-from storage import _adapt_sql, is_postgres_url, normalize_database_url
+from storage import (
+    _adapt_sql,
+    _build_mongo_scan_filter,
+    active_backend_name,
+    is_mongo_uri,
+    is_postgres_url,
+    normalize_database_url,
+    normalize_mongodb_uri,
+)
 from typosquat import generate_typosquats, normalize_target_domain
 
 
@@ -160,6 +168,19 @@ class FeatureAndModuleTests(unittest.TestCase):
         )
         self.assertTrue(is_postgres_url(norm))
         self.assertEqual(_adapt_sql("SELECT * FROM users WHERE id = ?", True), "SELECT * FROM users WHERE id = %s")
+
+    def test_mongodb_uri_and_filter_escaping(self) -> None:
+        self.assertIsNone(normalize_mongodb_uri(""))
+        self.assertFalse(is_mongo_uri("https://example.com"))
+        uri = "mongodb+srv://user:pass@cluster0.abcd.mongodb.net/?retryWrites=true&w=majority"
+        self.assertTrue(is_mongo_uri(uri))
+        self.assertEqual(active_backend_name(None, uri), "mongodb")
+        self.assertEqual(active_backend_name("postgres://u:p@h:5432/db", None), "postgres")
+        self.assertEqual(active_backend_name(None, None), "sqlite")
+
+        filt = _build_mongo_scan_filter(query="evil.com/a+b", verdict="phishing")
+        regex_val = filt["$and"][0]["$or"][0]["url"]["$regex"]
+        self.assertEqual(regex_val, r"evil\.com/a\+b")
 
 
 class FlaskAppTests(unittest.TestCase):

@@ -1,11 +1,13 @@
-"""Dual-backend persistence (Supabase PostgreSQL via DATABASE_URL, or local SQLite)."""
+"""Multi-backend persistence: MongoDB (MONGODB_URI), PostgreSQL (DATABASE_URL), or local SQLite."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import sqlite3
+import threading
 from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -17,11 +19,40 @@ from werkzeug.security import check_password_hash, generate_password_hash
 try:
     import psycopg
     from psycopg.rows import dict_row
-except ImportError:  # Allows local runs/tests without psycopg installed
+except ImportError:
     psycopg = None  # type: ignore[assignment]
     dict_row = None  # type: ignore[assignment]
 
+try:
+    import pymongo
+    from pymongo import ReturnDocument
+    from pymongo.errors import DuplicateKeyError
+except ImportError:
+    pymongo = None  # type: ignore[assignment]
+    ReturnDocument = None  # type: ignore[assignment]
+    DuplicateKeyError = None  # type: ignore[assignment,misc]
+
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "data" / "scans.db"
+DEFAULT_MONGO_DB_NAME = "phishing_detection"
+
+_MONGO_LOCK = threading.Lock()
+_MONGO_CLIENTS: dict[str, Any] = {}
+
+
+def normalize_mongodb_uri(raw_uri: str | None) -> str | None:
+    """Validate and normalize a MongoDB connection URI."""
+    if not raw_uri:
+        return None
+    cleaned = raw_uri.strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith(("mongodb://", "mongodb+srv://")):
+        return cleaned
+    return None
+
+
+def is_mongo_uri(mongodb_uri: str | None) -> bool:
+    return normalize_mongodb_uri(mongodb_uri) is not None
 
 
 def normalize_database_url(raw_url: str | None) -> str | None:
@@ -45,6 +76,14 @@ def is_postgres_url(database_url: str | None) -> bool:
     return bool(norm and norm.startswith("postgresql://"))
 
 
+def active_backend_name(database_url: str | None = None, mongodb_uri: str | None = None) -> str:
+    if is_mongo_uri(mongodb_uri):
+        return "mongodb"
+    if is_postgres_url(database_url):
+        return "postgres"
+    return "sqlite"
+
+
 def _adapt_sql(sql: str, use_pg: bool) -> str:
     return sql.replace("?", "%s") if use_pg else sql
 
@@ -53,6 +92,38 @@ def _row_has(row: Any, key: str) -> bool:
     if isinstance(row, dict):
         return key in row
     return key in row.keys()
+
+
+def _get_mongo_client(mongodb_uri: str) -> Any:
+    if pymongo is None:
+        raise RuntimeError(
+            "MONGODB_URI is set, but 'pymongo' is not installed. Run: pip install 'pymongo>=4.10.0'"
+        )
+    norm_uri = normalize_mongodb_uri(mongodb_uri)
+    if not norm_uri:
+        raise ValueError("Invalid MONGODB_URI.")
+    with _MONGO_LOCK:
+        client = _MONGO_CLIENTS.get(norm_uri)
+        if client is None:
+            client = pymongo.MongoClient(norm_uri, serverSelectionTimeoutMS=8000)
+            _MONGO_CLIENTS[norm_uri] = client
+        return client
+
+
+def _get_mongo_db(mongodb_uri: str) -> Any:
+    client = _get_mongo_client(mongodb_uri)
+    default_name = os.environ.get("MONGODB_DB_NAME", DEFAULT_MONGO_DB_NAME).strip() or DEFAULT_MONGO_DB_NAME
+    return client.get_default_database(default=default_name)
+
+
+def _next_mongo_seq(db: Any, name: str) -> int:
+    doc = db["counters"].find_one_and_update(
+        {"_id": name},
+        {"$inc": {"seq": 1}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+    return int(doc["seq"])
 
 
 @contextmanager
@@ -76,8 +147,19 @@ def _connect(db_path: Path, database_url: str | None = None) -> Iterator[tuple[A
         yield conn, False
 
 
-def is_db_ready(db_path: Path = DEFAULT_DB_PATH, database_url: str | None = None) -> bool:
+def is_db_ready(
+    db_path: Path = DEFAULT_DB_PATH,
+    database_url: str | None = None,
+    mongodb_uri: str | None = None,
+) -> bool:
     """Return True if the active database backend responds cleanly."""
+    if is_mongo_uri(mongodb_uri):
+        try:
+            client = _get_mongo_client(mongodb_uri or "")
+            client.admin.command("ping")
+            return True
+        except Exception:
+            return False
     if is_postgres_url(database_url):
         try:
             with _connect(db_path, database_url) as (conn, _):
@@ -88,8 +170,25 @@ def is_db_ready(db_path: Path = DEFAULT_DB_PATH, database_url: str | None = None
     return db_path.exists()
 
 
-def init_db(db_path: Path = DEFAULT_DB_PATH, database_url: str | None = None) -> None:
-    """Create or migrate users and scans tables for SQLite or PostgreSQL."""
+def init_db(
+    db_path: Path = DEFAULT_DB_PATH,
+    database_url: str | None = None,
+    mongodb_uri: str | None = None,
+) -> None:
+    """Create or migrate users and scans storage for MongoDB, PostgreSQL, or SQLite."""
+    if is_mongo_uri(mongodb_uri):
+        db = _get_mongo_db(mongodb_uri or "")
+        db["users"].create_index("id", unique=True)
+        db["users"].create_index("email", unique=True)
+        db["users"].create_index("api_key", unique=True)
+        db["scans"].create_index("id", unique=True)
+        db["scans"].create_index([("id", -1)])
+        db["scans"].create_index("created_at")
+        db["scans"].create_index("is_phishing")
+        db["scans"].create_index("source")
+        db["scans"].create_index("user_id")
+        return
+
     with _connect(db_path, database_url) as (conn, use_pg):
         id_col = "BIGSERIAL PRIMARY KEY" if use_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
         user_id_type = "BIGINT" if use_pg else "INTEGER"
@@ -184,6 +283,7 @@ def create_user(
     email: str,
     password: str,
     database_url: str | None = None,
+    mongodb_uri: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Create a new user account with salted password hash and API key."""
     clean_name = full_name.strip()
@@ -198,6 +298,27 @@ def create_user(
     now = datetime.now(timezone.utc).isoformat()
     pw_hash = generate_password_hash(password)
     api_key = "pd_" + secrets.token_hex(20)
+
+    if is_mongo_uri(mongodb_uri):
+        db = _get_mongo_db(mongodb_uri or "")
+        if db["users"].find_one({"email": clean_email}):
+            return None, "An account with that email already exists."
+        user_id = _next_mongo_seq(db, "users")
+        doc = {
+            "id": user_id,
+            "full_name": clean_name,
+            "email": clean_email,
+            "password_hash": pw_hash,
+            "api_key": api_key,
+            "created_at": now,
+        }
+        try:
+            db["users"].insert_one(doc)
+        except Exception as exc:
+            if DuplicateKeyError is not None and isinstance(exc, DuplicateKeyError):
+                return None, "An account with that email already exists."
+            raise
+        return _user_row_to_dict(doc), None
 
     integrity_errors: tuple[type[Exception], ...] = (sqlite3.IntegrityError,)
     if psycopg is not None:
@@ -230,14 +351,19 @@ def authenticate_user(
     email: str,
     password: str,
     database_url: str | None = None,
+    mongodb_uri: str | None = None,
 ) -> dict[str, Any] | None:
     """Verify email and password and return user dict or None."""
     clean_email = email.strip().lower()
-    with _connect(db_path, database_url) as (conn, use_pg):
-        row = conn.execute(
-            _adapt_sql("SELECT * FROM users WHERE email = ?", use_pg),
-            (clean_email,),
-        ).fetchone()
+    if is_mongo_uri(mongodb_uri):
+        db = _get_mongo_db(mongodb_uri or "")
+        row = db["users"].find_one({"email": clean_email})
+    else:
+        with _connect(db_path, database_url) as (conn, use_pg):
+            row = conn.execute(
+                _adapt_sql("SELECT * FROM users WHERE email = ?", use_pg),
+                (clean_email,),
+            ).fetchone()
     if row is None or not check_password_hash(row["password_hash"], password):
         return None
     return _user_row_to_dict(row)
@@ -247,12 +373,17 @@ def get_user_by_id(
     db_path: Path,
     user_id: int,
     database_url: str | None = None,
+    mongodb_uri: str | None = None,
 ) -> dict[str, Any] | None:
-    with _connect(db_path, database_url) as (conn, use_pg):
-        row = conn.execute(
-            _adapt_sql("SELECT * FROM users WHERE id = ?", use_pg),
-            (user_id,),
-        ).fetchone()
+    if is_mongo_uri(mongodb_uri):
+        db = _get_mongo_db(mongodb_uri or "")
+        row = db["users"].find_one({"id": int(user_id)})
+    else:
+        with _connect(db_path, database_url) as (conn, use_pg):
+            row = conn.execute(
+                _adapt_sql("SELECT * FROM users WHERE id = ?", use_pg),
+                (user_id,),
+            ).fetchone()
     return _user_row_to_dict(row) if row else None
 
 
@@ -260,14 +391,20 @@ def get_user_by_api_key(
     db_path: Path,
     api_key: str,
     database_url: str | None = None,
+    mongodb_uri: str | None = None,
 ) -> dict[str, Any] | None:
     if not api_key:
         return None
-    with _connect(db_path, database_url) as (conn, use_pg):
-        row = conn.execute(
-            _adapt_sql("SELECT * FROM users WHERE api_key = ?", use_pg),
-            (api_key.strip(),),
-        ).fetchone()
+    clean_key = api_key.strip()
+    if is_mongo_uri(mongodb_uri):
+        db = _get_mongo_db(mongodb_uri or "")
+        row = db["users"].find_one({"api_key": clean_key})
+    else:
+        with _connect(db_path, database_url) as (conn, use_pg):
+            row = conn.execute(
+                _adapt_sql("SELECT * FROM users WHERE api_key = ?", use_pg),
+                (clean_key,),
+            ).fetchone()
     return _user_row_to_dict(row) if row else None
 
 
@@ -275,8 +412,13 @@ def regenerate_api_key(
     db_path: Path,
     user_id: int,
     database_url: str | None = None,
+    mongodb_uri: str | None = None,
 ) -> str:
     new_key = "pd_" + secrets.token_hex(20)
+    if is_mongo_uri(mongodb_uri):
+        db = _get_mongo_db(mongodb_uri or "")
+        db["users"].update_one({"id": int(user_id)}, {"$set": {"api_key": new_key}})
+        return new_key
     with _connect(db_path, database_url) as (conn, use_pg):
         conn.execute(
             _adapt_sql("UPDATE users SET api_key = ? WHERE id = ?", use_pg),
@@ -290,10 +432,13 @@ def regenerate_api_key(
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
-    try:
-        indicators = json.loads(row["indicators_json"])
-    except (TypeError, json.JSONDecodeError):
-        indicators = []
+    if _row_has(row, "indicators") and isinstance(row["indicators"], list):
+        indicators = row["indicators"]
+    else:
+        try:
+            indicators = json.loads(row.get("indicators_json", "[]") if isinstance(row, dict) else row["indicators_json"])
+        except (TypeError, json.JSONDecodeError):
+            indicators = []
     return {
         "id": int(row["id"]),
         "user_id": row["user_id"] if _row_has(row, "user_id") else None,
@@ -332,9 +477,33 @@ def record_scan(
     risk_level: str,
     indicators: list[dict[str, Any]],
     database_url: str | None = None,
+    mongodb_uri: str | None = None,
 ) -> tuple[int, str]:
     """Insert a single scan record and return (id, created_at)."""
     created_at = datetime.now(timezone.utc).isoformat()
+    if is_mongo_uri(mongodb_uri):
+        db = _get_mongo_db(mongodb_uri or "")
+        scan_id = _next_mongo_seq(db, "scans")
+        db["scans"].insert_one({
+            "id": scan_id,
+            "user_id": user_id,
+            "created_at": created_at,
+            "source": source,
+            "url": url,
+            "host": host,
+            "registrable_domain": registrable_domain,
+            "scheme": scheme,
+            "brand": brand,
+            "ip_address": ip_address,
+            "hosting_provider": hosting_provider,
+            "takedown_status": takedown_status,
+            "probability": float(probability),
+            "is_phishing": 1 if is_phishing else 0,
+            "risk_level": risk_level,
+            "indicators": indicators,
+        })
+        return scan_id, created_at
+
     sql = """
         INSERT INTO scans (
             user_id, created_at, source, url, host, registrable_domain,
@@ -375,11 +544,38 @@ def record_scans_batch(
     db_path: Path,
     entries: list[dict[str, Any]],
     database_url: str | None = None,
+    mongodb_uri: str | None = None,
 ) -> None:
-    """Insert multiple scan records in a single transaction."""
+    """Insert multiple scan records in a single batch."""
     if not entries:
         return
     now = datetime.now(timezone.utc).isoformat()
+    if is_mongo_uri(mongodb_uri):
+        db = _get_mongo_db(mongodb_uri or "")
+        docs = []
+        for entry in entries:
+            scan_id = _next_mongo_seq(db, "scans")
+            docs.append({
+                "id": scan_id,
+                "user_id": entry.get("user_id"),
+                "created_at": entry.get("created_at") or now,
+                "source": entry["source"],
+                "url": entry["url"],
+                "host": entry["host"],
+                "registrable_domain": entry["registrable_domain"],
+                "scheme": entry["scheme"],
+                "brand": entry.get("brand", ""),
+                "ip_address": entry.get("ip_address", "-"),
+                "hosting_provider": entry.get("hosting_provider", "Unknown"),
+                "takedown_status": entry.get("takedown_status", "-"),
+                "probability": float(entry["probability"]),
+                "is_phishing": 1 if entry["is_phishing"] else 0,
+                "risk_level": entry["risk_level"],
+                "indicators": entry.get("indicators", []),
+            })
+        db["scans"].insert_many(docs)
+        return
+
     params = [
         (
             entry.get("user_id"),
@@ -424,6 +620,57 @@ def _cutoff_iso(days: int | None) -> str | None:
     return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
 
+def _build_mongo_scan_filter(
+    *,
+    user_id: int | None = None,
+    query: str = "",
+    verdict: str = "",
+    risk: str = "",
+    source: str = "",
+    days: int | None = None,
+) -> dict[str, Any]:
+    and_clauses: list[dict[str, Any]] = []
+    if user_id is not None:
+        and_clauses.append({"$or": [{"user_id": user_id}, {"user_id": None}]})
+
+    q = query.strip()
+    if q:
+        safe_regex = {"$regex": re.escape(q), "$options": "i"}
+        and_clauses.append({
+            "$or": [
+                {"url": safe_regex},
+                {"host": safe_regex},
+                {"registrable_domain": safe_regex},
+                {"brand": safe_regex},
+                {"hosting_provider": safe_regex},
+            ]
+        })
+
+    v = verdict.strip().lower()
+    if v == "phishing":
+        and_clauses.append({"is_phishing": 1})
+    elif v == "safe":
+        and_clauses.append({"is_phishing": 0})
+
+    r = risk.strip().upper()
+    if r in {"CRITICAL", "HIGH", "MEDIUM", "LOW", "MINIMAL"}:
+        and_clauses.append({"risk_level": r})
+
+    s = source.strip().lower()
+    if s in {"single", "bulk", "email", "typosquat", "api"}:
+        and_clauses.append({"source": s})
+
+    cutoff = _cutoff_iso(days)
+    if cutoff:
+        and_clauses.append({"created_at": {"$gte": cutoff}})
+
+    if not and_clauses:
+        return {}
+    if len(and_clauses) == 1:
+        return and_clauses[0]
+    return {"$and": and_clauses}
+
+
 def list_scans(
     db_path: Path,
     *,
@@ -435,8 +682,18 @@ def list_scans(
     days: int | None = None,
     limit: int = 100,
     database_url: str | None = None,
+    mongodb_uri: str | None = None,
 ) -> list[dict[str, Any]]:
     """Query scan history with safe parameterized filters."""
+    safe_limit = max(1, min(int(limit), 500))
+    if is_mongo_uri(mongodb_uri):
+        db = _get_mongo_db(mongodb_uri or "")
+        filt = _build_mongo_scan_filter(
+            user_id=user_id, query=query, verdict=verdict, risk=risk, source=source, days=days
+        )
+        docs = db["scans"].find(filt, {"_id": 0}).sort("id", -1).limit(safe_limit)
+        return [_row_to_dict(doc) for doc in docs]
+
     clauses: list[str] = []
     params: list[Any] = []
 
@@ -476,7 +733,6 @@ def list_scans(
         params.append(cutoff)
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    safe_limit = max(1, min(int(limit), 500))
     params.append(safe_limit)
 
     sql = f"SELECT * FROM scans {where_sql} ORDER BY id DESC LIMIT ?"
@@ -489,7 +745,13 @@ def get_scan(
     db_path: Path,
     scan_id: int,
     database_url: str | None = None,
+    mongodb_uri: str | None = None,
 ) -> dict[str, Any] | None:
+    if is_mongo_uri(mongodb_uri):
+        db = _get_mongo_db(mongodb_uri or "")
+        doc = db["scans"].find_one({"id": int(scan_id)}, {"_id": 0})
+        return _row_to_dict(doc) if doc else None
+
     with _connect(db_path, database_url) as (conn, use_pg):
         row = conn.execute(
             _adapt_sql("SELECT * FROM scans WHERE id = ?", use_pg),
@@ -503,10 +765,16 @@ def update_takedown_status(
     scan_id: int,
     status: str,
     database_url: str | None = None,
+    mongodb_uri: str | None = None,
 ) -> bool:
     allowed = {"-", "Reported", "Contacted", "Resolved"}
     if status not in allowed:
         return False
+    if is_mongo_uri(mongodb_uri):
+        db = _get_mongo_db(mongodb_uri or "")
+        res = db["scans"].update_one({"id": int(scan_id)}, {"$set": {"takedown_status": status}})
+        return int(res.matched_count) > 0
+
     with _connect(db_path, database_url) as (conn, use_pg):
         cursor = conn.execute(
             _adapt_sql("UPDATE scans SET takedown_status = ? WHERE id = ?", use_pg),
@@ -521,7 +789,14 @@ def clear_scans(
     *,
     user_id: int | None = None,
     database_url: str | None = None,
+    mongodb_uri: str | None = None,
 ) -> int:
+    if is_mongo_uri(mongodb_uri):
+        db = _get_mongo_db(mongodb_uri or "")
+        filt = {"$or": [{"user_id": user_id}, {"user_id": None}]} if user_id is not None else {}
+        res = db["scans"].delete_many(filt)
+        return int(res.deleted_count)
+
     with _connect(db_path, database_url) as (conn, use_pg):
         if user_id is not None:
             cursor = conn.execute(
@@ -540,8 +815,75 @@ def get_telemetry_summary(
     user_id: int | None = None,
     days: int | None = None,
     database_url: str | None = None,
+    mongodb_uri: str | None = None,
 ) -> dict[str, Any]:
     """Compute live scan telemetry directly from the active database."""
+    if is_mongo_uri(mongodb_uri):
+        db = _get_mongo_db(mongodb_uri or "")
+        filt = _build_mongo_scan_filter(user_id=user_id, days=days)
+        docs = list(db["scans"].find(filt, {"_id": 0}).sort("id", -1).limit(500))
+        total = len(docs)
+        phishing = sum(1 for d in docs if d.get("is_phishing"))
+        safe = total - phishing
+        avg_prob = (sum(float(d.get("probability", 0.0)) for d in docs) / total) if total else 0.0
+
+        risk_breakdown = {tier: 0 for tier in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "MINIMAL")}
+        source_breakdown = {src: 0 for src in ("single", "bulk", "email", "typosquat", "api")}
+        indicator_counts: Counter[str] = Counter()
+        flagged_hosts: Counter[str] = Counter()
+        targeted_brands: Counter[str] = Counter()
+        hosting_counts: Counter[str] = Counter()
+
+        for d in docs:
+            rl = d.get("risk_level")
+            if rl in risk_breakdown:
+                risk_breakdown[rl] += 1
+            src = d.get("source")
+            if src:
+                source_breakdown[src] = source_breakdown.get(src, 0) + 1
+            if d.get("is_phishing"):
+                flagged_hosts[d.get("registrable_domain") or d.get("host") or ""] += 1
+                prov = d.get("hosting_provider") or "Unknown"
+                if prov and prov != "-":
+                    hosting_counts[prov] += 1
+                if d.get("brand"):
+                    for b in str(d["brand"]).split(","):
+                        b_clean = b.strip()
+                        if b_clean:
+                            targeted_brands[b_clean] += 1
+            for ind in (d.get("indicators") or []):
+                if ind.get("severity") in ("high", "medium", "low"):
+                    title = ind.get("title") or ind.get("id") or ""
+                    if title:
+                        indicator_counts[title] += 1
+
+        return {
+            "total_scans": total,
+            "phishing_count": phishing,
+            "safe_count": safe,
+            "phishing_rate": round((phishing / total) * 100, 1) if total else 0.0,
+            "avg_probability": round(avg_prob, 4),
+            "targeted_brands_count": len(targeted_brands),
+            "risk_breakdown": risk_breakdown,
+            "source_breakdown": source_breakdown,
+            "top_indicators": [
+                {"title": title, "count": count}
+                for title, count in indicator_counts.most_common(8)
+            ],
+            "top_flagged_hosts": [
+                {"host": host, "count": count}
+                for host, count in flagged_hosts.most_common(6)
+            ],
+            "top_hosting_providers": [
+                {"provider": prov, "count": count}
+                for prov, count in hosting_counts.most_common(10)
+            ],
+            "top_targeted_brands": [
+                {"brand": brand, "count": count}
+                for brand, count in targeted_brands.most_common(6)
+            ],
+        }
+
     clauses: list[str] = []
     params: list[Any] = []
     if user_id is not None:
@@ -605,10 +947,10 @@ def get_telemetry_summary(
     for row in source_rows:
         source_breakdown[row["source"]] = int(row["cnt"])
 
-    indicator_counts: Counter[str] = Counter()
-    flagged_hosts: Counter[str] = Counter()
-    targeted_brands: Counter[str] = Counter()
-    hosting_counts: Counter[str] = Counter()
+    indicator_counts = Counter()
+    flagged_hosts = Counter()
+    targeted_brands = Counter()
+    hosting_counts = Counter()
 
     for row in recent_rows:
         if row["is_phishing"]:
