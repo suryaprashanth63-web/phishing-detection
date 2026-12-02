@@ -24,6 +24,11 @@ except ImportError:
     dict_row = None  # type: ignore[assignment]
 
 try:
+    import certifi
+except ImportError:
+    certifi = None  # type: ignore[assignment]
+
+try:
     import pymongo
     from pymongo import ReturnDocument
     from pymongo.errors import DuplicateKeyError
@@ -105,7 +110,10 @@ def _get_mongo_client(mongodb_uri: str) -> Any:
     with _MONGO_LOCK:
         client = _MONGO_CLIENTS.get(norm_uri)
         if client is None:
-            client = pymongo.MongoClient(norm_uri, serverSelectionTimeoutMS=8000)
+            kwargs: dict[str, Any] = {"serverSelectionTimeoutMS": 10000}
+            if certifi is not None:
+                kwargs["tlsCAFile"] = certifi.where()
+            client = pymongo.MongoClient(norm_uri, **kwargs)
             _MONGO_CLIENTS[norm_uri] = client
         return client
 
