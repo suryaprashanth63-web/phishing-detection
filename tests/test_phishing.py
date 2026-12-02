@@ -20,6 +20,7 @@ from intel import infer_hosting_provider, is_public_ip
 from storage import (
     _adapt_sql,
     _build_mongo_scan_filter,
+    _mongo_uri_diagnostics,
     active_backend_name,
     is_mongo_uri,
     is_postgres_url,
@@ -182,6 +183,10 @@ class FeatureAndModuleTests(unittest.TestCase):
         filt = _build_mongo_scan_filter(query="evil.com/a+b", verdict="phishing")
         regex_val = filt["$and"][0]["$or"][0]["url"]["$regex"]
         self.assertEqual(regex_val, r"evil\.com/a\+b")
+
+        diag = _mongo_uri_diagnostics("mongodb+srv://phishadmin:SuperSecret123@cluster0.znlakvb.mongodb.net/")
+        self.assertIn("user='phishadmin'", diag)
+        self.assertNotIn("SuperSecret123", diag)
 
 
 class FlaskAppTests(unittest.TestCase):

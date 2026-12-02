@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -13,6 +14,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import unquote, urlsplit
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -39,9 +41,26 @@ except ImportError:
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "data" / "scans.db"
 DEFAULT_MONGO_DB_NAME = "phishing_detection"
+_logger = logging.getLogger("phishing_detector.storage")
 
 _MONGO_LOCK = threading.Lock()
 _MONGO_CLIENTS: dict[str, Any] = {}
+
+
+def _mongo_uri_diagnostics(uri: str) -> str:
+    """Return non-secret URI structure metadata for safe troubleshooting logs."""
+    try:
+        parsed = urlsplit(uri)
+        user = unquote(parsed.username or "")
+        pw = unquote(parsed.password or "")
+        return (
+            f"user={user!r} pass_len={len(pw)} "
+            f"has_angle_brackets={('<' in pw or '>' in pw)} "
+            f"has_space={any(c.isspace() for c in pw)} "
+            f"host={parsed.hostname!r} path={parsed.path!r}"
+        )
+    except Exception:
+        return "unparseable_uri"
 
 
 def normalize_mongodb_uri(raw_uri: str | None) -> str | None:
@@ -188,17 +207,22 @@ def init_db(
 ) -> None:
     """Create or migrate users and scans storage for MongoDB, PostgreSQL, or SQLite."""
     if is_mongo_uri(mongodb_uri):
-        db = _get_mongo_db(mongodb_uri or "")
-        db["users"].create_index("id", unique=True)
-        db["users"].create_index("email", unique=True)
-        db["users"].create_index("api_key", unique=True)
-        db["scans"].create_index("id", unique=True)
-        db["scans"].create_index([("id", -1)])
-        db["scans"].create_index("created_at")
-        db["scans"].create_index("is_phishing")
-        db["scans"].create_index("source")
-        db["scans"].create_index("user_id")
-        return
+        norm_uri = normalize_mongodb_uri(mongodb_uri) or ""
+        try:
+            db = _get_mongo_db(norm_uri)
+            db["users"].create_index("id", unique=True)
+            db["users"].create_index("email", unique=True)
+            db["users"].create_index("api_key", unique=True)
+            db["scans"].create_index("id", unique=True)
+            db["scans"].create_index([("id", -1)])
+            db["scans"].create_index("created_at")
+            db["scans"].create_index("is_phishing")
+            db["scans"].create_index("source")
+            db["scans"].create_index("user_id")
+            return
+        except Exception as exc:
+            _logger.error("MongoDB init failed (%s): %s", _mongo_uri_diagnostics(norm_uri), exc)
+            raise
 
     with _connect(db_path, database_url) as (conn, use_pg):
         id_col = "BIGSERIAL PRIMARY KEY" if use_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
